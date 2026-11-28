@@ -2,16 +2,53 @@
 
 from __future__ import annotations
 
-import asyncio
 import re
+import socket
+import threading
+import time
 
+import httpx
 import pytest
+import uvicorn
 
-from backend.penplot.errors import PenPlotError
 from backend.ribbon import router as ribbon_router
-from backend.ribbon.schemas import RenderRequest
 
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+@pytest.fixture(scope="module")
+def live():
+    """In-process uvicorn on a socket, so monkeypatches reach the handler."""
+    from backend.main import app as full_app
+
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(
+        full_app, host="127.0.0.1", port=port, log_level="warning",
+    ))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{port}"
+    deadline = time.time() + 30.0
+    with httpx.Client(timeout=2.0) as probe:
+        while time.time() < deadline:
+            try:
+                if probe.get(f"{base}/healthz").status_code == 200:
+                    break
+            except httpx.ConnectError:
+                pass
+            time.sleep(0.25)
+        else:
+            raise RuntimeError("ribbon test server never became healthy")
+    with httpx.Client(base_url=base, timeout=60.0) as client:
+        yield client
+    server.should_exit = True
+    thread.join(timeout=10)
 
 
 def test_render_is_cached_and_result_is_byte_identical(http_client):
@@ -73,17 +110,13 @@ def test_invalid_body_uses_the_error_envelope(http_client):
     assert set(resp.json()["error"]) == {"code", "message"}
 
 
-def test_build_failure_maps_to_processing_failed(monkeypatch):
-    def boom(_body):
+def test_build_failure_maps_to_processing_failed(live, monkeypatch):
+    """A real POST surfaces the shared error envelope, not a 500 traceback."""
+    def boom(_body, _cancel=None):
         raise RuntimeError("walk exploded")
 
     monkeypatch.setattr(ribbon_router, "render_ribbon", boom)
-
-    async def go():
-        with pytest.raises(PenPlotError) as caught:
-            await ribbon_router._render_uncached(RenderRequest(seed=991005))
-        return caught.value
-
-    error = asyncio.run(go())
-    assert error.status == 500
-    assert error.code == "processing_failed"
+    resp = live.post("/v1/ribbon/render", json={"seed": 991005})
+    assert resp.status_code == 500, resp.text
+    assert resp.json()["error"]["code"] == "processing_failed"
+    assert set(resp.json()["error"]) == {"code", "message"}

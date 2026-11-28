@@ -8,8 +8,8 @@ and the order's ink assignments.
 The purchased design is read from the penplot image store first: the bytes
 the buyer's import persisted (the order's ``POST /v1/images/{id}/retain``
 keeps them for the retained TTL; the weather import retains at import).
-For the airport and traffic kinds the draft is re-rendered through the
-cache-aware render path only as a fallback, when no intact stored copy
+For the airport, traffic and ribbon kinds the draft is re-rendered through
+the cache-aware render path only as a fallback, when no intact stored copy
 exists (missing, expired, not an SVG, not UTF-8, or hash drift). The
 weather kind NEVER re-renders: its ERA5T values are revised after purchase,
 so a re-render would hash differently. A missing or non-intact weather copy
@@ -169,8 +169,9 @@ def _place_from_params(params: dict[str, object]) -> str:
 async def ink_split(body: InkSplitRequest, request: Request) -> InkSplitResponse | JSONResponse:
     """Split the purchased design into the files the shop delivers.
 
-    Airport and traffic return one layered SVG with the buyer's real pen
-    colours on named groups; other kinds keep the one-file-per-ink contract.
+    Airport, traffic and ribbon return one layered SVG with the buyer's real
+    pen colours on named groups; other kinds keep the one-file-per-ink
+    contract.
 
     ``kind`` picks the artwork's renderer (airport or traffic); ``params`` is
     the exact render body persisted on the order. The purchased design is
@@ -270,7 +271,7 @@ async def ink_split(body: InkSplitRequest, request: Request) -> InkSplitResponse
         )
 
     files: list[InkFileOut] = []
-    layered = body.kind in ("airport", "traffic")
+    layered = body.kind in ("airport", "traffic", "ribbon")
     if layered:
         # WordPress receives this one coloured, named-layer SVG; no per-ink
         # passes are produced for these custom designs.

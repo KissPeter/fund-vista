@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 
+import pytest
+
+from backend.cancel import ClientCancelled
 from backend.ribbon.collision import OccupancyGrid
 from backend.ribbon.config import BACKTRACKS
 from backend.ribbon.geometry import Straight
@@ -91,16 +95,79 @@ def test_longest_path_wins_and_ties_go_to_lowest_try_index():
 
 
 def test_budget_expiry_returns_best_path_with_warning(monkeypatch):
-    from backend.ribbon import render as render_module
+    """Expiry in the winning try survives into the render's warnings."""
+    from backend.ribbon import walk as walk_module
 
-    partial = random_walk(WalkSpec(seed=77, strands=6, tries=1))
-    partial.budget_reached = True
-    partial.complete = False
-    monkeypatch.setattr(render_module, "random_walk", lambda _spec: partial)
+    ticks = iter([0.0, 0.0, 20.0])
+    monkeypatch.setattr(walk_module, "_cpu_time", lambda: next(ticks, 20.0))
+    result = random_walk(WalkSpec(seed=77, strands=6, tries=1))
+    assert result.budget_reached is True
+    assert result.samples == []
+
+    # Pin the warning on the real render path, not just on a helper stub.
+    from backend.ribbon import render as render_module
+    monkeypatch.setattr(render_module, "random_walk", lambda _spec: result)
     _svg, counts, warnings = render_ribbon(RenderRequest(seed=77))
-    assert counts["samples"] == len(partial.samples)
+    assert counts["samples"] == len(result.samples)
     assert "time_budget_reached" in warnings
     assert "walk_incomplete" in warnings
+
+
+def test_budget_expiry_in_a_losing_try_still_warns(monkeypatch):
+    """The deadline can expire in a discarded try; the warning must survive."""
+    from backend.ribbon import walk as walk_module
+
+    state = {"try": 0, "try_candidates": 0}
+    real_start = walk_module._start_state
+
+    def counting_start(rng, strands, copies=2, offset_mm=0.5):
+        state["try"] += 1
+        state["try_candidates"] = 0
+        return real_start(rng, strands, copies, offset_mm)
+
+    def fake_candidates(_rng, _move_state, _strands, _blocked):
+        state["try_candidates"] += 1
+        return [Straight(4.0 if state["try"] == 1 else 5000.0)]
+
+    def clock():
+        # Try 0 has already won; the deadline fires on the first checkpoint
+        # inside try 1, whose shorter path must not erase the warning.
+        return 20.0 if state["try"] >= 2 else 0.0
+
+    monkeypatch.setattr(walk_module, "_start_state", counting_start)
+    monkeypatch.setattr(walk_module, "candidate_moves", fake_candidates)
+    monkeypatch.setattr(walk_module, "_cpu_time", clock)
+
+    best = random_walk(WalkSpec(seed=77, strands=6, tries=2))
+    assert best.try_index == 0
+    assert best.arc_length > 0.0
+    assert best.budget_reached is True
+
+
+def test_budget_never_consults_the_wall_clock(monkeypatch):
+    from backend.ribbon import walk as walk_module
+
+    def no_wall_clock():
+        raise AssertionError("the walk must not read a wall clock")
+
+    ticks = iter([0.0, 20.0])
+    monkeypatch.setattr(walk_module, "time", SimpleNamespace(monotonic=no_wall_clock))
+    monkeypatch.setattr(walk_module, "_cpu_time", lambda: next(ticks, 20.0))
+    result = random_walk(WalkSpec(seed=78, strands=6, tries=2))
+    assert result.budget_reached is True
+
+
+def test_cancel_callback_stops_the_walk_between_moves():
+    seen = {"n": 0}
+
+    def cancel():
+        seen["n"] += 1
+        return seen["n"] >= 3
+
+    with pytest.raises(ClientCancelled) as caught:
+        random_walk(WalkSpec(seed=5, strands=6, tries=2, cancel=cancel))
+    assert caught.value.stage in ("walk_try", "walk_move")
+    assert seen["n"] >= 3
 
 
 def test_twelve_try_render_finishes_inside_the_cpu_budget():

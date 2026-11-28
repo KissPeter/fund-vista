@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 
 from backend.ribbon.collision import collision_discs
 from backend.ribbon.config import CANVAS_UNITS, PITCH_MM, UNIT_MM
@@ -14,10 +15,13 @@ from backend.ribbon.geometry import (
     Twist,
     clamp_pinch,
     lattice_metrics,
+    max_copy_shift,
     sample_centerline,
     strand_offset,
     strand_polylines,
 )
+from backend.ribbon.render import render_ribbon
+from backend.ribbon.schemas import RenderRequest
 from backend.ribbon.walk import WalkSpec, random_walk
 
 
@@ -82,3 +86,26 @@ def test_copy_offsets_are_fixed_in_mm_and_do_not_enter_collision_discs():
     assert len(discs) == 3
     assert discs[0][2] == 40.0 + 0.4 * pitch
     assert all(disc[2] == 0.4 * pitch for disc in discs[1:])
+
+
+def test_max_copy_shift_is_the_outermost_fixed_mm_offset():
+    assert max_copy_shift(1, 2.0) == 0.0
+    assert max_copy_shift(4, 2.0) == 10.0
+    assert max_copy_shift(2, 0.5) == 0.5 / 2 / UNIT_MM
+
+
+def test_maximum_copies_and_offset_stay_inside_a4():
+    """The verified seed 1500 case used to emit x=-1.331 with copies=4."""
+    body = RenderRequest(
+        seed=1500, palette="rainbow", strands=10, tries=1,
+        copies_per_strand=4, offset_mm=2.0,
+    )
+    svg, counts, _warnings = render_ribbon(body)
+    assert counts["strands"] == 10
+    blocks = re.findall(r'<polyline points="([^"]+)"', svg)
+    assert len(blocks) == 10 * 4
+    for block in blocks:
+        for pair in block.split():
+            x, y = (float(value) for value in pair.split(","))
+            assert 0.0 <= x <= 700.0, (x, y)
+            assert 0.0 <= y <= 990.0, (x, y)

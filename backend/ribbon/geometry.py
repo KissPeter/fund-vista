@@ -194,6 +194,18 @@ def strand_offset(k: int, K: int, pitch: float, s: float) -> float:
     return (k - (K - 1) / 2) * pitch * s
 
 
+def max_copy_shift(copies: int, offset_mm: float) -> float:
+    """Outermost fixed-mm copy offset, in SVG user units.
+
+    Copy ``j`` sits at ``(j - (copies - 1) / 2) * offset_mm / UNIT_MM`` along
+    the normal. The absolute value of the last copy is the extra canvas margin
+    the walk must reserve; it never enters a collision radius.
+    """
+    if copies < 1:
+        raise ValueError("copies must be at least 1")
+    return (copies - 1) / 2 * offset_mm / UNIT_MM
+
+
 def strand_polylines(
     samples: Sequence[PathSample], K: int, pitch: float,
     copies: int, offset_mm: float,

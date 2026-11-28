@@ -73,12 +73,23 @@ class OccupancyGrid:
         arc_len: float,
         half_width: float,
         lattice: float,
+        copy_shift: float = 0.0,
     ) -> bool:
-        """True when no disc hits older ink and every disc stays on the canvas."""
+        """True when no disc hits older ink and every disc stays on the canvas.
+
+        ``copy_shift`` is the outermost fixed-mm copy offset in user units. It
+        widens only the canvas margin: copy offsets never enter a collision
+        radius or the occupancy grid.
+        """
         grace = RECENCY_FACTOR * lattice
+        width, height = CANVAS_UNITS
         for sample in samples:
             current = arc_len + sample.arc_len
             h = half_width * abs(sample.s)
+            strand_margin = h + copy_shift
+            if not (strand_margin <= sample.x <= width - strand_margin
+                    and strand_margin <= sample.y <= height - strand_margin):
+                return False
             for cx, cy, radius in collision_discs(sample, h):
                 if not canvas_fits(cx, cy, radius):
                     return False

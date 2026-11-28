@@ -147,6 +147,8 @@ class InkSplitRequest(BaseModel):
             raise ValueError("layer colors belong to the traffic design")
         if self.kind == "ribbon" and self.inks.weather_layer_colors:
             raise ValueError("weather layer inks belong to the weather design")
+        if self.kind == "ribbon" and self.inks.pen == "pink":
+            raise ValueError("the pink pen is not available for the ribbon design")
         return self
 
 

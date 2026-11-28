@@ -11,12 +11,18 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 import time
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 
-from backend.cancel import check_cancelled
+from backend.cancel import (
+    ClientCancelled,
+    check_cancelled,
+    log_and_499,
+    start_disconnect_watcher,
+)
 from backend.penplot import imaging
 from backend.penplot.errors import ErrorCode, PenPlotError
 from backend.penplot.public_result import RESULT_RESPONSES, result_response
@@ -85,10 +91,20 @@ async def _store_render(
     })
 
 
-async def _render_uncached(body: RenderRequest) -> tuple[str, dict[str, int], list[str]]:
-    """Build the draft off the event loop (the walk is CPU-bound)."""
+async def _render_uncached(
+    body: RenderRequest, request: Request | None, endpoint: str, started: float,
+) -> tuple[str, dict[str, int], list[str]]:
+    """Build off the event loop; poll disconnect from inside the walk."""
+    stop = threading.Event()
+    watch = start_disconnect_watcher(request, stop)
+    watcher = asyncio.create_task(watch())
     try:
-        return await asyncio.to_thread(render_ribbon, body)
+        return await asyncio.to_thread(render_ribbon, body, stop.is_set)
+    except ClientCancelled as exc:
+        raise log_and_499(
+            endpoint=endpoint, stage=exc.stage or "walk",
+            request=request, started_mono=started,
+        ) from exc
     except PenPlotError:
         raise
     except Exception as exc:
@@ -97,6 +113,9 @@ async def _render_uncached(body: RenderRequest) -> tuple[str, dict[str, int], li
             status=500, code=ErrorCode.PROCESSING_FAILED,
             message=f"Ribbon render failed: {exc}",
         ) from exc
+    finally:
+        stop.set()
+        watcher.cancel()
 
 
 async def _render_or_cached(
@@ -113,7 +132,9 @@ async def _render_or_cached(
 
     await check_cancelled(request, endpoint=endpoint, stage="validation", started_mono=started)
     await check_cancelled(request, endpoint=endpoint, stage="pre_build", started_mono=started)
-    svg_text, path_counts, build_warnings = await _render_uncached(body)
+    svg_text, path_counts, build_warnings = await _render_uncached(
+        body, request, endpoint, started,
+    )
     await check_cancelled(request, endpoint=endpoint, stage="svg_build", started_mono=started)
     warnings.extend(build_warnings)
     await _store_render(svg_key, meta_key, svg_text, path_counts, build_warnings)

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from backend.penplot import router as penplot_router
 from backend.penplot.config import Settings
 from backend.ribbon.config import STABILIO_HEX
@@ -27,6 +29,19 @@ def test_dimensions_caps_joins_and_no_text_or_images():
     assert "<text" not in svg and "<image" not in svg
     assert "<script" not in svg and "<style" not in svg
     assert "xlink:href" not in svg and "<use" not in svg
+
+
+@pytest.mark.parametrize(
+    "pen_tip_mm, expected",
+    [(1.0, "3.333"), (3.0, "10.000")],
+)
+def test_stroke_width_is_converted_from_mm_to_user_units(pen_tip_mm, expected):
+    """One user unit is 0.3 mm, so the physical nib width must be scaled."""
+    svg, _counts, _warnings = render_ribbon(
+        RenderRequest(seed=16, pen_tip_mm=pen_tip_mm)
+    )
+    widths = set(re.findall(r'stroke-width="([0-9.]+)"', svg))
+    assert widths == {expected}
 
 
 def test_draw_order_is_descending_and_palette_colours_are_pinned():

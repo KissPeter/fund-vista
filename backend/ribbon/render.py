@@ -7,15 +7,19 @@ penplot image come from this function through the same cached helper.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from backend.penplot import svgmeta
-from backend.ribbon.config import CANVAS_UNITS
+from backend.ribbon.config import CANVAS_UNITS, UNIT_MM
 from backend.ribbon.geometry import P, strand_polylines
 from backend.ribbon.palette import colors_for
 from backend.ribbon.schemas import RenderRequest
 from backend.ribbon.walk import WalkSpec, random_walk
 
 
-def render_ribbon(body: RenderRequest) -> tuple[str, dict[str, int], list[str]]:
+def render_ribbon(
+    body: RenderRequest, cancel: Callable[[], bool] | None = None,
+) -> tuple[str, dict[str, int], list[str]]:
     """Return ``(svg, path_counts, warnings)`` for one validated request."""
     from backend.penplot.router import get_settings
 
@@ -27,6 +31,7 @@ def render_ribbon(body: RenderRequest) -> tuple[str, dict[str, int], list[str]]:
         pen_tip_mm=body.pen_tip_mm,
         copies_per_strand=body.copies_per_strand,
         offset_mm=body.offset_mm,
+        cancel=cancel,
     ))
     polylines = strand_polylines(
         result.samples, body.strands, P,
@@ -44,7 +49,7 @@ def render_ribbon(body: RenderRequest) -> tuple[str, dict[str, int], list[str]]:
         color = colors[k]
         parts.append(
             f'<g id="ribbon-{k}" fill="none" stroke="{color}" '
-            f'stroke-width="{body.pen_tip_mm:.3f}" '
+            f'stroke-width="{body.pen_tip_mm / UNIT_MM:.3f}" '
             'stroke-linecap="round" stroke-linejoin="round">'
         )
         for points in polylines[k]:

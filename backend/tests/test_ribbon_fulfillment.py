@@ -6,6 +6,9 @@ import re
 import time
 from types import SimpleNamespace
 
+import pytest
+from pydantic import ValidationError
+
 from backend.fulfillment import ink_split
 from backend.fulfillment import router as fulfillment_router
 from backend.fulfillment.schemas import InkSplitRequest
@@ -53,6 +56,14 @@ def test_ribbon_kind_validates_through_ink_split_request():
         params={"kind": "ribbon", **BODY}, inks={"pen": "black"},
     )
     assert request.kind == "ribbon"
+
+
+def test_ribbon_rejects_the_pink_pen():
+    with pytest.raises(ValidationError, match="pink"):
+        InkSplitRequest(
+            design=_token(), kind="ribbon",
+            params={"kind": "ribbon", **BODY}, inks={"pen": "pink"},
+        )
 
 
 def test_parse_params_uses_the_ribbon_render_schema():
@@ -113,7 +124,13 @@ def test_composite_style_colours_and_labels_each_ribbon_group():
     assert labels["ribbon-1"] == "red pen (ribbon-1)"
 
 
-def test_ribbon_ink_split_over_http_delivers_black_passes(http_client):
+def test_ribbon_ink_split_over_http_delivers_one_coloured_composite(http_client):
+    """A raster convert cannot flatten the named pen groups of the ribbon.
+
+    The buyer may send ``hatch`` with ``layer_groups`` off: the fulfillment
+    path MUST force the vector path and rebuild all six ``ribbon-<k>`` groups
+    with their four-pen colours before delivering the one layered sheet.
+    """
     imported = http_client.post("/v1/ribbon/import", json=BODY)
     assert imported.status_code == 200, imported.text
     design_id = imported.json()["image_id"]
@@ -128,14 +145,30 @@ def test_ribbon_ink_split_over_http_delivers_black_passes(http_client):
         "kind": "ribbon",
         "params": {"kind": "ribbon", **BODY},
         "inks": {"pen": "black"},
-        "convert": {"methods": ["contour"]},
+        "convert": {
+            "methods": ["hatch"],
+            "layer_groups": False,
+            "runway_ink_group": True,
+        },
     }
     resp = http_client.post("/v1/fulfill/ink-split", json=request)
     assert resp.status_code == 200, resp.text
     data = resp.json()
-    assert sorted(f["ink"] for f in data["files"]) == ["black", "blue", "green", "red"]
-    for pass_file in data["files"]:
-        strokes = set(re.findall(r'stroke="(#[0-9a-fA-F]{6})"', pass_file["svg"]))
-        assert strokes == {"#000000"}
-        assert pass_file["ink"] in ("black", "blue", "green", "red")
-        assert "width=\"210" in pass_file["svg"]
+    files = data["files"]
+    assert len(files) == 1
+    composite = files[0]
+    assert composite["ink"] == "composite"
+    assert set(composite["layers"]) == {f"ribbon-{k}" for k in range(6)}
+    svg = composite["svg"]
+    assert svg.startswith("<svg") and 'width="210' in svg
+    assert "runway-ink" not in svg
+    expected_hex = {
+        ink_split.ribbon_group_ink(f"ribbon-{k}", "black"): ink_split.INK_HEX[
+            ink_split.ribbon_group_ink(f"ribbon-{k}", "black")
+        ]
+        for k in range(6)
+    }
+    assert set(re.findall(r'stroke="(#[0-9a-fA-F]{6})"', svg)) == set(expected_hex.values())
+    for k in range(6):
+        ink = ink_split.ribbon_group_ink(f"ribbon-{k}", "black")
+        assert f'inkscape:label="{ink} pen (ribbon-{k})"' in svg

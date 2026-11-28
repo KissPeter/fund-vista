@@ -5,17 +5,28 @@ are built in a fixed weighted order and the first one that passes collision
 wins. The longest completed path wins overall; ties go to the lowest try
 index. A budget expiry or an exhausted undo cap returns the best path seen
 so far instead of raising.
+
+The budget is measured in thread CPU seconds, not wall seconds: a paused or
+scheduled-out worker must not change which path a cached request gets.
 """
 
 from __future__ import annotations
 
 import random
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Sequence
 
+from backend.cancel import check_cancel_sync
 from backend.ribbon.collision import OccupancyGrid
-from backend.ribbon.config import BACKTRACKS, CPU_BUDGET_S, MAX_TRIES
+from backend.ribbon.config import (
+    BACKTRACKS,
+    CPU_BUDGET_S,
+    MAX_TRIES,
+    PITCH_UNITS,
+    R_EDGE_FACTOR,
+)
 from backend.ribbon.geometry import (
     MOVE_ORDER,
     P,
@@ -30,6 +41,7 @@ from backend.ribbon.geometry import (
     UTurn,
     end_state,
     lattice_metrics,
+    max_copy_shift,
     sample_centerline,
 )
 
@@ -49,6 +61,11 @@ MAX_MOVES_PER_TRY = 80
 #: from sharing the same random sequence.
 SEED_STRIDE = MAX_TRIES + 1
 
+#: Per-thread CPU clock. ``thread_time`` is available on the supported Unix
+#: hosts; ``process_time`` is the portable fallback. Tests replace this alias
+#: so budget expiry is deterministic and never depends on a wall clock.
+_cpu_time = getattr(time, "thread_time", time.process_time)
+
 
 @dataclass(frozen=True)
 class WalkSpec:
@@ -61,6 +78,7 @@ class WalkSpec:
     copies_per_strand: int = 2
     offset_mm: float = 0.5
     cpu_budget_s: float = CPU_BUDGET_S
+    cancel: Callable[[], bool] | None = None
 
     def __post_init__(self) -> None:
         if not 1 <= self.tries <= MAX_TRIES:
@@ -122,10 +140,13 @@ def move_signature(move: Move, state: MoveState) -> str:
     return ":".join(parts)
 
 
-def _start_state(rng: random.Random, strands: int) -> MoveState:
-    """Seeded start with enough margin for the widest collision disc."""
+def _start_state(
+    rng: random.Random, strands: int,
+    copies: int = 2, offset_mm: float = 0.5,
+) -> MoveState:
+    """Seeded start with room for the ribbon, its discs and every copy."""
     _pitch, half, _lattice = lattice_metrics(strands)
-    margin = half + 4.8 * 0.4 / 0.3 + 2.0
+    margin = half + R_EDGE_FACTOR * PITCH_UNITS + max_copy_shift(copies, offset_mm) + 2.0
     x = rng.uniform(margin, 700.0 - margin)
     y = rng.uniform(margin, 990.0 - margin)
     return MoveState(round(x, 6), round(y, 6), rng.randrange(4), 1.0)
@@ -165,16 +186,18 @@ def _better(candidate: WalkResult, best: WalkResult) -> bool:
 def random_walk(spec: WalkSpec) -> WalkResult:
     """Run every try and return the winning path (possibly a partial path)."""
     _pitch, half, lattice = lattice_metrics(spec.strands)
-    deadline = time.monotonic() + spec.cpu_budget_s
+    copy_shift = max_copy_shift(spec.copies_per_strand, spec.offset_mm)
+    deadline = _cpu_time() + spec.cpu_budget_s
     best = WalkResult()
 
     for try_index in range(spec.tries):
-        if time.monotonic() >= deadline:
+        check_cancel_sync(spec.cancel, endpoint="ribbon", stage="walk_try")
+        if _cpu_time() >= deadline:
             best.budget_reached = True
             break
         rng = random.Random(spec.seed * SEED_STRIDE + try_index)
         grid = OccupancyGrid()
-        state = _start_state(rng, spec.strands)
+        state = _start_state(rng, spec.strands, spec.copies_per_strand, spec.offset_mm)
         committed: list[CommittedMove] = []
         samples: list[PathSample] = []
         blocked: set[str] = set()
@@ -185,7 +208,8 @@ def random_walk(spec: WalkSpec) -> WalkResult:
         move_count = 0
 
         while move_count < MAX_MOVES_PER_TRY:
-            if time.monotonic() >= deadline:
+            check_cancel_sync(spec.cancel, endpoint="ribbon", stage="walk_move")
+            if _cpu_time() >= deadline:
                 budget = True
                 break
             fitted = False
@@ -194,7 +218,7 @@ def random_walk(spec: WalkSpec) -> WalkResult:
                 if name == "end":
                     continue
                 move_samples, next_state = sample_centerline(move, state)
-                if not grid.can_place(move_samples, arc_len, half, lattice):
+                if not grid.can_place(move_samples, arc_len, half, lattice, copy_shift):
                     continue
                 grid_id = grid.stamp(move_samples, arc_len, half, lattice)
                 signature = move_signature(move, state)
@@ -210,13 +234,19 @@ def random_walk(spec: WalkSpec) -> WalkResult:
                 break
             if fitted:
                 if move_count >= TARGET_MOVES:
-                    if _try_end(grid, state, arc_len, half, lattice, committed, samples, blocked):
+                    if _try_end(
+                        grid, state, arc_len, half, lattice,
+                        committed, samples, blocked, copy_shift,
+                    ):
                         complete = True
                         break
                     # Fall through to backtracking when End cannot be placed.
                 continue
 
-            if _try_end(grid, state, arc_len, half, lattice, committed, samples, blocked):
+            if _try_end(
+                grid, state, arc_len, half, lattice,
+                committed, samples, blocked, copy_shift,
+            ):
                 complete = True
                 break
             if not committed or backtracks >= BACKTRACKS:
@@ -236,6 +266,9 @@ def random_walk(spec: WalkSpec) -> WalkResult:
         if _better(result, best):
             best = result
         if budget:
+            # A losing try may be the one that hit the deadline; the warning
+            # belongs to the request even when its path is discarded.
+            best.budget_reached = True
             break
     return best
 
@@ -256,6 +289,7 @@ def _try_end(
     committed: list[CommittedMove],
     samples: list[PathSample],
     blocked: set[str],
+    copy_shift: float = 0.0,
 ) -> bool:
     """Commit a terminal End move when it fits, returning whether it was placed."""
     end = End(1.5)
@@ -263,7 +297,7 @@ def _try_end(
     if signature in blocked:
         return False
     end_samples, _ = sample_centerline(end, state)
-    if not grid.can_place(end_samples, arc_len, half, lattice):
+    if not grid.can_place(end_samples, arc_len, half, lattice, copy_shift):
         return False
     grid_id = grid.stamp(end_samples, arc_len, half, lattice)
     committed.append(CommittedMove(
