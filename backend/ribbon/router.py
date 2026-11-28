@@ -23,7 +23,7 @@ from backend.cancel import (
     log_and_499,
     start_disconnect_watcher,
 )
-from backend.penplot import imaging
+from backend.penplot import imaging, svgmeta
 from backend.penplot.errors import ErrorCode, PenPlotError
 from backend.penplot.public_result import RESULT_RESPONSES, result_response
 from backend.penplot.router import get_settings, require_rate_limit, resolve_public_base
@@ -51,7 +51,7 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
 
 
 def _render_keys(body: RenderRequest) -> tuple[str, str]:
-    """SVG and metadata keys, including every request field and geometry version."""
+    """SVG and metadata keys: request fields, geometry version and provenance salt."""
     parts = (
         f"seed={body.seed}",
         f"palette={body.palette}",
@@ -61,6 +61,7 @@ def _render_keys(body: RenderRequest) -> tuple[str, str]:
         f"copies_per_strand={body.copies_per_strand}",
         f"offset_mm={body.offset_mm}",
         f"v={geometry_source_version()}",
+        f"salt={svgmeta.salt(get_settings())}",
     )
     return ribbon_cache_key("svg", *parts), ribbon_cache_key("meta", *parts)
 

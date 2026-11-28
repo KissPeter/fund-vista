@@ -170,6 +170,7 @@ def test_cancel_callback_stops_the_walk_between_moves():
     assert seen["n"] >= 3
 
 
+@pytest.mark.perf
 def test_twelve_try_render_finishes_inside_the_cpu_budget():
     started = time.monotonic()
     _svg, counts, warnings = render_ribbon(RenderRequest(seed=20261128, tries=12))

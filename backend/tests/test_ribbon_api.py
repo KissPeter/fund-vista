@@ -11,9 +11,27 @@ import httpx
 import pytest
 import uvicorn
 
+from backend.penplot.config import Settings
 from backend.ribbon import router as ribbon_router
+from backend.ribbon.schemas import RenderRequest
 
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def test_render_keys_include_the_ownership_salt(monkeypatch):
+    """A provenance change MUST invalidate cached drafts; identical settings MUST NOT."""
+    body = RenderRequest(seed=991006)
+
+    def keys_for(creator: str) -> tuple[str, str]:
+        settings = Settings(svg_creator=creator)
+        monkeypatch.setattr(ribbon_router, "get_settings", lambda: settings)
+        return ribbon_router._render_keys(body)
+
+    first = keys_for("Owner A")
+    assert first == keys_for("Owner A")
+    other = keys_for("Owner B")
+    assert first != other
+    assert first[0] != other[0] and first[1] != other[1]
 
 
 def _free_port() -> int:
