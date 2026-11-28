@@ -54,7 +54,18 @@ A future renderer change therefore invalidates open ribbon drafts inside the
 24 h (`RIBBON_CACHE_TTL_HOURS`) retention window, and those designs MUST be
 re-imported. This is accepted by the owner (KissPeter, issue #1475) to prevent
 stale geometry from being plotted. A provenance change invalidates drafts in
-the same way.
+the same way. The release notes for this feature MUST carry the same re-import
+instruction; owner KissPeter records the cross-repo landing order in
+`pen-pixel-shop/docs/execution-order.md`.
+
+## Merge-risk review follow-up
+
+The widened `LAYER_GROUP_PREFIXES` (`traffic-` plus `ribbon-`) is used by every
+`layer_groups=True` convert, not only by ribbon. Regression coverage proves the
+back-end traffic output is unchanged; the only behaviour change is a user SVG
+whose group ids already start with `ribbon-`, which now gets its own layers.
+Owner KissPeter MUST decide whether to scope the prefix to the ribbon kind or
+record it as an accepted follow-up in the shop's execution order.
 
 ## Definition of Done
 
@@ -63,7 +74,10 @@ the same way.
 - [x] Regression test proves the widened layer prefixes leave a non-ribbon
       traffic `layer_groups=True` convert unchanged.
 - [x] The 12-try perf budget test carries the `perf` marker and is skipped by
-      the default hermetic run; it passes with `--run-perf`.
+      the default hermetic run; it passes with `--run-perf` (2026-11-28 in the
+      `fundvista:mac` image). A direct measurement of the same worst case
+      (`seed=20261128`, `tries=12`) took 0.672 s wall and peaked at 97.4 MiB
+      RSS, inside the shop's 60 s client timeout and 512 MB envelope.
 - [x] Full backend suite green with the local disk-space override
       (`TRAFFIC_STORE_MIN_FREE_BYTES=0`): 1762 passed, 46 skipped. The requested
       command without the override hit the host's 4.6 GiB free volume against
