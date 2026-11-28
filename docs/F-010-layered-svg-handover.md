@@ -1,6 +1,6 @@
 - Status: in progress
 - Created: 2026-11-26
-- Last updated: 2026-11-26
+- Last updated: 2026-11-28
 
 # F-010 One layered SVG for the WordPress-bridge handover
 
@@ -26,10 +26,12 @@ plotter operator then sees the whole drawing and each pen at a glance.
 
 ## Backend (this change)
 
-- `POST /v1/fulfill/ink-split` answers `kind=airport|traffic` with exactly
-  one file (`ink: "composite"`): the whole design, every renderer group
+- `POST /v1/fulfill/ink-split` answers `kind=airport|traffic|ribbon` with
+  exactly one file (`ink: "composite"`): the whole design, every renderer group
   re-stroked to its pen colour (`INK_HEX`) and named
-  (`inkscape:label="<ink> <group id>"`, `inkscape:groupmode="layer"`). The
+  (`inkscape:label="<ink> <group id>"`, `inkscape:groupmode="layer"`).
+  Ribbon groups carry the label `<ink> pen (ribbon-<k>)`; the pen cycle and the
+  preview-versus-delivery contract live in `docs/F-011-ribbon-pattern.md`. The
   other kinds (weather, pcb) keep the one-file-per-ink contract.
 - The composite is composed on the group-preserving vector path
   (`methods=["contour"]`): a raster method (hatch, flow, centerline) traces

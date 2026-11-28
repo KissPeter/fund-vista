@@ -5,6 +5,11 @@ import re
 from backend.penplot import pipeline
 from backend.penplot.config import Settings
 from backend.penplot.schemas import ConvertParams
+from backend.penplot.svg_vector import (
+    LAYER_GROUP_PREFIX,
+    LAYER_GROUP_PREFIXES,
+    parse_svg_vectors_layers,
+)
 
 DRAFT = b"""<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="300" height="200" viewBox="0 0 300 200">
 <g id="traffic-country" inkscape:groupmode="layer" fill="none" stroke="#000"><path d="M 10 10 L 290 10"/></g>
@@ -40,6 +45,18 @@ def test_every_layer_group_is_kept_empty_ones_dropped():
     assert got["traffic-arrivals"] >= 2
     assert 'inkscape:groupmode="layer"' in svg and 'inkscape:label="Go around"' in svg
     assert 'xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"' in svg
+
+
+def test_widened_layer_prefixes_leave_traffic_groups_unchanged():
+    """The added ribbon prefix MUST NOT change a non-ribbon layer-groups result."""
+    assert LAYER_GROUP_PREFIXES[0] == LAYER_GROUP_PREFIX
+    old = parse_svg_vectors_layers(DRAFT, LAYER_GROUP_PREFIX)
+    widened = parse_svg_vectors_layers(DRAFT, LAYER_GROUP_PREFIXES)
+    assert set(old[1]) == {
+        "traffic-country", "traffic-arrivals", "traffic-departures",
+        "traffic-holding", "traffic-go_around",
+    }
+    assert widened == old
 
 
 def test_default_output_is_still_one_group():

@@ -29,7 +29,7 @@ PenName = Literal["black", "red", "blue", "green", "white", "pink"]
 #: The buyer's weather layer ink: a buyer-pickable ink, or ``auto`` (= Pen).
 WeatherInkName = Literal["black", "red", "blue", "green", "auto"]
 
-Kind = Literal["airport", "traffic", "pcb", "weather"]
+Kind = Literal["airport", "traffic", "pcb", "weather", "ribbon"]
 
 
 class DesignToken(BaseModel):
@@ -115,7 +115,8 @@ class InkSplitRequest(BaseModel):
     def _params_shape(cls, v: dict[str, object]) -> dict[str, object]:
         marker = v.get("kind")
         if marker is not None and marker not in get_args(Kind):
-            raise ValueError("params.kind must be 'airport', 'traffic', 'pcb' or 'weather'")
+            raise ValueError(
+                "params.kind must be 'airport', 'traffic', 'pcb', 'weather' or 'ribbon'")
         return v
 
     @model_validator(mode="after")
@@ -140,6 +141,14 @@ class InkSplitRequest(BaseModel):
             raise ValueError("runway ink belongs to the airport design")
         if self.kind == "weather" and self.inks.layer_colors:
             raise ValueError("layer colors belong to the traffic design")
+        if self.kind == "ribbon" and self.inks.runway is not None:
+            raise ValueError("runway ink belongs to the airport design")
+        if self.kind == "ribbon" and self.inks.layer_colors:
+            raise ValueError("layer colors belong to the traffic design")
+        if self.kind == "ribbon" and self.inks.weather_layer_colors:
+            raise ValueError("weather layer inks belong to the weather design")
+        if self.kind == "ribbon" and self.inks.pen == "pink":
+            raise ValueError("the pink pen is not available for the ribbon design")
         return self
 
 

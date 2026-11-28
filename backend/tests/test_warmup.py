@@ -19,6 +19,11 @@ DAY = "2026-11-19"
 # replayed bytes MUST match them exactly, not a re-serialised form.
 BODY_A = '{"z": 1,  "a":[2, 3]}'
 BODY_B = '{"width":210,"height":297}'
+# Ribbon boot body: non-canonical spacing so the replay must copy bytes verbatim.
+BODY_RIBBON = (
+    '{ "seed":20261128, "palette":"stabilo", "strands":6, "tries":6, '
+    '"pen_tip_mm":1.0, "copies_per_strand":2, "offset_mm":0.5 }'
+)
 
 # A PCB-style multipart replay: fixed boundary, shipped sample file + params.
 MULTIPART_CT = "multipart/form-data; boundary=----kp-warmup-pcb-v1"
@@ -125,13 +130,24 @@ def test_replays_exact_body_bytes_against_target():
     rec = Recorder([
         _item("render", "/v1/render", BODY_A),
         _item("compose", "/v1/compose-sheet", BODY_B),
+        _item("ribbon", "/v1/ribbon/render", BODY_RIBBON),
     ])
     summary = _run(rec)
 
-    assert summary == {"total": 2, "ok": 2, "failed": 0, "skipped": 0}
+    assert summary == {"total": 3, "ok": 3, "failed": 0, "skipped": 0}
     assert rec.calls == [
         ("/v1/render", BODY_A.encode("utf-8"), "application/json"),
         ("/v1/compose-sheet", BODY_B.encode("utf-8"), "application/json"),
+        ("/v1/ribbon/render", BODY_RIBBON.encode("utf-8"), "application/json"),
+    ]
+
+
+def test_ribbon_item_body_bytes_are_replayed_unchanged():
+    """The warmer replays any contract item verbatim, including ribbon."""
+    rec = Recorder([_item("ribbon", "/v1/ribbon/render", BODY_RIBBON)])
+    assert _run(rec)["ok"] == 1
+    assert rec.calls == [
+        ("/v1/ribbon/render", BODY_RIBBON.encode("utf-8"), "application/json")
     ]
 
 

@@ -44,7 +44,8 @@ from backend.penplot.optimize import (
     to_svg,
 )
 from backend.penplot.svg_vector import (
-    LAYER_GROUP_PREFIX, RUNWAY_INK_GROUPS, parse_svg_vectors_layers, parse_svg_vectors_tagged,
+    LAYER_GROUP_PREFIXES, RUNWAY_INK_GROUPS, parse_svg_vectors_layers,
+    parse_svg_vectors_tagged,
 )
 from backend.penplot.schemas import (
     ConvertParams,
@@ -411,7 +412,7 @@ def run_convert(
     )
     #: Tagged geometry kept out of the main group: group id -> polylines.
     #: Runway split: one ``runway-ink`` group; layer split: one per renderer
-    #: layer group (``traffic-*``), in document order.
+    #: layer group (``traffic-*`` or ``ribbon-*``), in document order.
     grp_px: dict[str, list] = {}
     extra_px: list = []   # OCR text + detected circles (drawing mode), working px
     drawing_mode = (not is_vector) and drawing.is_drawing_mode(params)
@@ -431,7 +432,7 @@ def run_convert(
                 grp_px = {"runway-ink": rw_px}
             elif split_layers:
                 raw_px, grp_px, vw, vh, svg_warnings = parse_svg_vectors_layers(
-                    image_bytes, LAYER_GROUP_PREFIX
+                    image_bytes, LAYER_GROUP_PREFIXES
                 )
             elif parsed is None:
                 raw_px, vw, vh, svg_warnings = imaging.parse_svg_vectors(image_bytes)
