@@ -155,6 +155,26 @@ def weather_group_ink(
     return chosen
 
 
+#: Ribbon group-id prefix (``backend/ribbon/render.py``). The white-paper
+#: cycle uses only pens already present in the shop's paper/pen matrix.
+RIBBON_GROUP_PREFIX = "ribbon-"
+RIBBON_INK_ORDER: tuple[str, ...] = ("black", "red", "blue", "green")
+
+
+def ribbon_group_ink(group_id: str, pen_ink: str) -> str:
+    """Ribbon mapping: ``ribbon-<k>`` -> the pinned four-pen cycle on white.
+
+    Black and electric-blue paper allow only the white pen, so every strand
+    collapses to that pen. All other group ids ride the Pen ink.
+    """
+    suffix = group_id[len(RIBBON_GROUP_PREFIX):] if group_id.startswith(RIBBON_GROUP_PREFIX) else ""
+    if not suffix.isdigit():
+        return pen_ink
+    if pen_ink == "white":
+        return "white"
+    return RIBBON_INK_ORDER[int(suffix) % len(RIBBON_INK_ORDER)]
+
+
 def _find_top_level_groups(svg_text: str) -> tuple[str, list[tuple[str, str | None]]]:
     """Split a draft into ``(root_open_tag, [(open_tag, body_or_None), ...])``.
 
