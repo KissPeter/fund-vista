@@ -28,6 +28,10 @@
     <string>1</string>
     <key>RECOVER</key>
     <string>1</string>
+    <key>EXTRA_WORKTREE_DIRS</key>
+    <string>$HOME/PycharmProjects</string>
+    <key>RUNNER_CLEANUP_SCRIPT</key>
+    <string>$HOME/PycharmProjects/stuff/macsrv/gha-runners/cleanup-runner-trash.sh</string>
     <key>PATH</key>
     <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>

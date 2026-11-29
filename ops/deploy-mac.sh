@@ -58,7 +58,15 @@ FV_MEMGB="${FV_MEMGB:-4}"
 FV_WORKERS="${FV_WORKERS:-2}"
 
 log() { echo "$(date -u +%FT%TZ) $*"; }
-fail() { echo "DEPLOY FAILED: $1" >&2; exit 1; }
+fail() {
+  echo "DEPLOY FAILED: $1" >&2
+  # A failed deploy must not leave build garbage behind: a full host volume
+  # is what aborts the colima journal and takes every container down.
+  if [ "${FV_PRUNE_ON_FAIL:-1}" = "1" ]; then
+    do_prune >/dev/null 2>&1 || true
+  fi
+  exit 1
+}
 
 diskcheck() {
   # POSIX df only: job scripts run under BusyBox ash in laminar-ci, where
@@ -246,6 +254,15 @@ do_prune() {
     | grep "^$IMAGE:mac" | sort -k2 -r | tail -n +4 | awk '{print $1}' \
     | xargs -r docker rmi 2>&1 | tail -2 || true
   docker images --format '{{.Repository}}:{{.Tag}}' | grep -E "^$IMAGE:mac" || true
+  # Build cache and dangling layers from this deploy are pure waste. Tagged
+  # rollback images (fundvista:mac / :mac-prev) are deliberately kept.
+  docker image prune -f 2>&1 | tail -2 || true
+  docker builder prune -af 2>&1 | tail -2 || true
+  # Trim the VM's sparse disk image so the freed blocks go back to the Mac.
+  if command -v colima >/dev/null 2>&1; then
+    colima ssh -- sudo fstrim -av >/dev/null 2>&1 || true
+  fi
+  docker system df 2>&1 | head -5 || true
 }
 
 if [ "${1:-}" = "--verify" ]; then

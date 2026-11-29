@@ -35,14 +35,20 @@
 # (default 14), PRUNE (default 0, 1 = also prune), RECOVER (default 1,
 # 1 = restart Colima on a persistent breach), RECOVERY_RETRY_HOURS (default 6),
 # STATE_DIR (default $HOME/.local/state/fund-vista), DRY_RUN (default 0,
-# 1 = show what would happen without deleting or restarting).
+# 1 = show what would happen without deleting or restarting),
+# EXTRA_WORKTREE_DIRS (colon-separated extra linked-worktree roots),
+# RUNNER_CLEANUP_SCRIPT (host-side gha-runner volume cleaner).
 set -u
 
 MOUNT="${GUARD_MOUNT:-/}"
 MIN_FREE_GB="${GUARD_MIN_FREE_GB:-5}"
 CACHE_ROOT="${CACHE_ROOT:-$HOME}"
 WORKTREE_DIR="${WORKTREE_DIR:-$HOME/PycharmProjects/fund-vista.worktrees}"
+# Colon-separated extra roots of linked git worktrees (e.g. the old
+# pen-pixel-shop-* checkouts). Main checkouts are never removed.
+EXTRA_WORKTREE_DIRS="${EXTRA_WORKTREE_DIRS:-}"
 WORKTREE_AGE_DAYS="${WORKTREE_AGE_DAYS:-14}"
+RUNNER_CLEANUP_SCRIPT="${RUNNER_CLEANUP_SCRIPT:-$HOME/PycharmProjects/stuff/macsrv/gha-runners/cleanup-runner-trash.sh}"
 PRUNE="${PRUNE:-0}"
 RECOVER="${RECOVER:-1}"
 RECOVERY_RETRY_HOURS="${RECOVERY_RETRY_HOURS:-6}"
@@ -56,6 +62,19 @@ for n in "$MIN_FREE_GB" "$WORKTREE_AGE_DAYS" "$RECOVERY_RETRY_HOURS"; do
     esac
 done
 RECOVERY_WINDOW_S=$((RECOVERY_RETRY_HOURS * 3600))
+
+# A hung colima VM makes docker/colima CLI calls block indefinitely (seen
+# when the host volume filled). Bound every daemon call so the hourly job
+# always finishes and the next run can try again.
+with_timeout() {
+    secs=$1
+    shift
+    if command -v perl >/dev/null 2>&1; then
+        perl -e 'alarm shift; exec @ARGV' "$secs" "$@" 2>/dev/null
+    else
+        "$@"
+    fi
+}
 
 read_free_kib() {
     df -P -k "$MOUNT" 2>/dev/null | awk 'NR==2 {print $4}'
@@ -98,7 +117,15 @@ prune_one() {
         if command -v chflags >/dev/null 2>&1; then
             chflags -R nouchg "$1" 2>/dev/null || true
         fi
-        rm -rf "$1" 2>/dev/null || echo "WARN: could not prune $1" >&2
+        if ! rm -rf "$1" 2>/dev/null; then
+            # npm caches can contain root-owned entries from sudo installs.
+            if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+                sudo -n rm -rf "$1" 2>/dev/null \
+                    || echo "WARN: could not prune $1 (even with sudo)" >&2
+            else
+                echo "WARN: could not prune $1" >&2
+            fi
+        fi
     fi
 }
 
@@ -113,6 +140,8 @@ prune_caches() {
     prune_one "$CACHE_ROOT/Library/Caches/Google"
     prune_one "$CACHE_ROOT/Library/Caches/@openchamberelectron-updater"
     prune_one "$CACHE_ROOT/Library/Caches/JetBrains"
+    prune_one "$CACHE_ROOT/Library/Caches/pip"
+    prune_one "$CACHE_ROOT/Library/Logs/JetBrains"
     prune_one "$CACHE_ROOT/Library/Caches/node-gyp"
     prune_one "$CACHE_ROOT/.cache/uv"
     prune_one "$CACHE_ROOT/.cache/pkg"
@@ -120,11 +149,20 @@ prune_caches() {
     prune_one "$CACHE_ROOT/.npm/_cacache"
 }
 
-prune_worktrees() {
-    [ -d "$WORKTREE_DIR" ] || return 0
-    for wt in "$WORKTREE_DIR"/*/; do
+prune_worktree_root() {
+    root="$1"
+    [ -d "$root" ] || return 0
+    for wt in "$root"/*/; do
         [ -d "$wt" ] || continue
         wt="${wt%/}"
+        common=$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=""
+        # A main checkout owns its .git directory; a linked worktree points
+        # back to another repo's .git. Never delete the former.
+        if [ -n "$common" ]; then
+            [ "$common" = "$wt/.git" ] && continue
+        else
+            [ -d "$wt/.git" ] && continue
+        fi
         mtime=$(stat -f %m "$wt" 2>/dev/null || echo 0)
         case "$mtime" in
             ''|*[!0-9]* ) mtime=0;;
@@ -136,32 +174,60 @@ prune_worktrees() {
             continue
         fi
         # Unregister the git worktree first; the branch stays.
-        git -C "$wt" rev-parse --git-dir >/dev/null 2>&1 \
-            && git worktree remove --force "$wt" 2>/dev/null \
-            || true
+        if [ -n "$common" ]; then
+            git -C "$(dirname "$common")" worktree remove --force "$wt" 2>/dev/null || true
+        fi
         if [ -d "$wt" ]; then  # not a registered worktree anymore
             prune_one "$wt"
         fi
     done
 }
 
+prune_worktrees() {
+    prune_worktree_root "$WORKTREE_DIR"
+    case "$EXTRA_WORKTREE_DIRS" in
+        '') : ;;
+        *)
+            old_ifs=$IFS
+            IFS=:
+            for root in $EXTRA_WORKTREE_DIRS; do
+                prune_worktree_root "$root"
+            done
+            IFS=$old_ifs
+            ;;
+    esac
+}
+
 vm_prune() {
     # This MUST NOT be gated on `colima status`. A broken runtime is exactly
-    # when the prune/fstrim is needed, and `colima ssh` MAY still work.
-    if ! command -v colima >/dev/null 2>&1; then
-        echo "SKIP: colima not installed"
+    # when the prune/fstrim is needed. Prefer the Docker socket: `colima ssh`
+    # can fail with "Input/output error" even while dockerd is healthy.
+    if ! command -v docker >/dev/null 2>&1; then
+        echo "SKIP: docker not installed"
         return 0
     fi
     if [ "$DRY_RUN" = "1" ]; then
         echo "PRUNE (dry-run): docker image/builder prune in colima"
-        colima ssh -- docker system df 2>&1 || true
+        with_timeout 30 docker system df 2>&1 || true
+        echo "PRUNE (dry-run): gha-runner volume trash"
         return 0
     fi
     echo "PRUNE: docker image + builder cache in colima"
-    colima ssh -- docker image prune -af --filter "until=24h" 2>&1 || true
-    colima ssh -- docker builder prune -af 2>&1 || true
+    # Dangling layers only: `docker image prune -a` would also delete the
+    # tagged fundvista:mac-prev rollback image once it crosses 24h.
+    with_timeout 90 docker image prune -f 2>&1 || true
+    with_timeout 90 docker builder prune -af 2>&1 || true
+    with_timeout 90 docker volume prune -f 2>&1 || true
+    echo "PRUNE: gha-runner volume trash"
+    if [ -x "$RUNNER_CLEANUP_SCRIPT" ]; then
+        with_timeout 300 sh "$RUNNER_CLEANUP_SCRIPT" 2>&1 || true
+    fi
     echo "TRIM: colima VM disk"
-    colima ssh -- sudo fstrim -av 2>&1 || true
+    # The guest shell may be unusable after a disk-full incident; do not
+    # spam the log with repeated bash I/O errors on every hourly run.
+    if ! with_timeout 120 colima ssh -- sudo fstrim -av >/dev/null 2>&1; then
+        echo "SKIP: fstrim unavailable (colima ssh failed)" >&2
+    fi
 }
 
 recovery_due() {
