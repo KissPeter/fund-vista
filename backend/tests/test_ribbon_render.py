@@ -44,6 +44,23 @@ def test_stroke_width_is_converted_from_mm_to_user_units(pen_tip_mm, expected):
     assert widths == {expected}
 
 
+def test_the_crossings_gate_is_passed_into_the_walk(monkeypatch):
+    """render_ribbon is the only bridge from the request to the walk vocabulary."""
+    from backend.ribbon import render as render_module
+    from backend.ribbon.walk import WalkResult
+
+    seen: list[object] = []
+
+    def capturing(spec):
+        seen.append(spec)
+        return WalkResult(samples=[], moves=(), arc_length=0.0, complete=True)
+
+    monkeypatch.setattr(render_module, "random_walk", capturing)
+    render_ribbon(RenderRequest(seed=17))
+    render_ribbon(RenderRequest(seed=17, crossings=True))
+    assert [spec.crossings for spec in seen] == [False, True]
+
+
 def test_draw_order_is_descending_and_palette_colours_are_pinned():
     svg, _counts, _warnings = render_ribbon(RenderRequest(seed=13))
     ids = [int(value) for value in re.findall(r'<g id="ribbon-(\d+)"', svg)]

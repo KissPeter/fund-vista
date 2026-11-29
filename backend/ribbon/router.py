@@ -60,6 +60,7 @@ def _render_keys(body: RenderRequest) -> tuple[str, str]:
         f"pen_tip_mm={body.pen_tip_mm}",
         f"copies_per_strand={body.copies_per_strand}",
         f"offset_mm={body.offset_mm}",
+        f"crossings={int(body.crossings)}",
         f"v={geometry_source_version()}",
         f"salt={svgmeta.salt(get_settings())}",
     )

@@ -19,6 +19,29 @@ def test_unknown_field_is_rejected():
         RenderRequest(**_body(width=700))
 
 
+def test_crossings_defaults_to_off_and_is_opt_in():
+    """The clean reference ribbon is the default; crossings MUST be demanded."""
+    assert RenderRequest(**_body()).crossings is False
+    assert RenderRequest(**_body(crossings=False)).crossings is False
+    assert RenderRequest(**_body(crossings=True)).crossings is True
+
+
+def test_crossings_is_documented_on_the_wire_schema():
+    assert RenderRequest.model_json_schema()["properties"]["crossings"]["default"] is False
+
+
+@pytest.mark.parametrize("value", ["maybe", {"a": 1}, [True], object(), 2])
+def test_crossings_rejects_a_non_boolean(value):
+    with pytest.raises(ValidationError):
+        RenderRequest(**_body(crossings=value))
+
+
+def test_crossings_does_not_touch_the_pinned_geometry_fields():
+    """The gate is a vocabulary switch: sheet, ink and strand count stay fixed."""
+    body = RenderRequest(**_body(crossings=True))
+    assert (body.strands, body.copies_per_strand, body.offset_mm) == (6, 2, 0.5)
+
+
 @pytest.mark.parametrize("seed", [-1, 4294967296])
 def test_seed_bounds_are_uint32(seed):
     with pytest.raises(ValidationError):

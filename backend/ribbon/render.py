@@ -31,6 +31,7 @@ def render_ribbon(
         pen_tip_mm=body.pen_tip_mm,
         copies_per_strand=body.copies_per_strand,
         offset_mm=body.offset_mm,
+        crossings=body.crossings,
         cancel=cancel,
     ))
     polylines = strand_polylines(

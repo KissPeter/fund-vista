@@ -34,6 +34,27 @@ def test_render_keys_include_the_ownership_salt(monkeypatch):
     assert first[0] != other[0] and first[1] != other[1]
 
 
+def test_render_keys_separate_the_crossings_gate(monkeypatch):
+    """``crossings`` changes the drawn path, so it MUST be part of the cache key."""
+    monkeypatch.setattr(ribbon_router, "get_settings", lambda: Settings(svg_creator="Owner A"))
+    off = ribbon_router._render_keys(RenderRequest(seed=991007))
+    again = ribbon_router._render_keys(RenderRequest(seed=991007))
+    on = ribbon_router._render_keys(RenderRequest(seed=991007, crossings=True))
+    assert off == again
+    assert off[0] != on[0] and off[1] != on[1]
+
+
+def test_render_keys_change_with_the_geometry_version(monkeypatch):
+    """``geometry_source_version()`` is in the key, so a renderer change invalidates."""
+    monkeypatch.setattr(ribbon_router, "get_settings", lambda: Settings(svg_creator="Owner A"))
+    body = RenderRequest(seed=991008)
+    monkeypatch.setattr(ribbon_router, "geometry_source_version", lambda: "0" * 12)
+    stale = ribbon_router._render_keys(body)
+    monkeypatch.setattr(ribbon_router, "geometry_source_version", lambda: "1" * 12)
+    assert stale != ribbon_router._render_keys(body)
+    assert stale[0] != ribbon_router._render_keys(body)[0]
+
+
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
@@ -89,6 +110,20 @@ def test_render_is_cached_and_result_is_byte_identical(http_client):
     assert first_svg.status_code == 200 and second_svg.status_code == 200
     assert first_svg.text == second_svg.text
     assert first_svg.text.startswith("<svg")
+
+
+def test_crossings_round_trips_and_gets_its_own_result(http_client):
+    """The gate survives validation, caching and the result URL."""
+    base = {"seed": 991009, "palette": "rainbow", "strands": 6, "tries": 1}
+    off = http_client.post("/v1/ribbon/render", json=base)
+    on = http_client.post("/v1/ribbon/render", json={**base, "crossings": True})
+    assert off.status_code == 200, off.text
+    assert on.status_code == 200, on.text
+    assert on.json()["cache_hit"] is False
+    assert off.json()["svg_url"] != on.json()["svg_url"]
+    repeat = http_client.post("/v1/ribbon/render", json={**base, "crossings": True})
+    assert repeat.json()["cache_hit"] is True
+    assert repeat.json()["svg_url"] == on.json()["svg_url"]
 
 
 def test_stabilo_pins_strands_and_warning_is_stable(http_client):
