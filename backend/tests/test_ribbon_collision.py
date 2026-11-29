@@ -59,6 +59,20 @@ def test_undo_restores_ink_and_can_place_ignores_undone_ink():
     assert grid.can_place(probe, 140.0, 10.0, 96.0)
 
 
+def test_undo_restores_cells_restamped_within_one_move():
+    grid = OccupancyGrid()
+    probe = [_sample(100, 100)]
+    restamped = [
+        _sample(100, 100),
+        PathSample(100.0, 100.0, 1.0, 0.0, 1.0, 10.0),
+    ]
+    assert grid.can_place(probe, 200.0, 10.0, 96.0)
+    move_id = grid.stamp(restamped, 0.0, 10.0, 96.0)
+    grid.undo(move_id)
+    assert grid.cells == {}
+    assert grid.can_place(probe, 200.0, 10.0, 96.0)
+
+
 def test_recent_ink_is_ignored_but_old_ink_hits():
     grid = OccupancyGrid()
     grid.stamp([_sample(100, 100)], 0.0, 10.0, 96.0)

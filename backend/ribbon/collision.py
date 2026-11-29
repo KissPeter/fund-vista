@@ -173,4 +173,7 @@ class OccupancyGrid:
         if move_id != len(self.journal) - 1:
             raise ValueError(f"move {move_id} is not the last committed move")
         keys, olds = self.journal.pop()
-        self.ink.ravel()[keys] = olds
+        # A move may restamp a cell at increasing arc lengths; the first old
+        # value is the exact pre-move ink and must win over later duplicates.
+        keys, first = np.unique(keys, return_index=True)
+        self.ink.ravel()[keys] = olds[first]
