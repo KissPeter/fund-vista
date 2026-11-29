@@ -12,10 +12,16 @@ import math
 from functools import lru_cache
 from typing import Sequence
 
+import numpy as np
+
 from backend.ribbon.config import CANVAS_UNITS, R_EDGE_FACTOR, RECENCY_FACTOR, PITCH_UNITS
 from backend.ribbon.geometry import PathSample, canvas_fits
 
 CELL_SIZE = 2.0
+_GRID_SHAPE = (
+    int(math.ceil(CANVAS_UNITS[1] / CELL_SIZE)) + 2,
+    int(math.ceil(CANVAS_UNITS[0] / CELL_SIZE)) + 2,
+)
 
 
 def clearance_radii(half_width: float) -> tuple[float, float, float]:
@@ -51,6 +57,12 @@ def _disc_offsets(radius_key: float) -> tuple[tuple[int, int], ...]:
     return tuple(offsets)
 
 
+@lru_cache(maxsize=512)
+def _disc_offset_array(radius_key: float) -> np.ndarray:
+    """Cached numpy offsets matching ``_disc_offsets`` for one radius key."""
+    return np.asarray(_disc_offsets(radius_key), dtype=np.int32)
+
+
 def _cell(x: float, y: float) -> tuple[int, int]:
     return int(math.floor(x / CELL_SIZE)), int(math.floor(y / CELL_SIZE))
 
@@ -61,6 +73,7 @@ class OccupancyGrid:
     def __init__(self) -> None:
         self.cells: dict[tuple[int, int], float] = {}
         self.journal: list[list[tuple[tuple[int, int], float | None]]] = []
+        self.ink = np.full(_GRID_SHAPE, np.nan, dtype=np.float64)
 
     def _iter_disc_cells(self, cx: float, cy: float, radius: float):
         base_x, base_y = _cell(cx, cy)
@@ -79,10 +92,12 @@ class OccupancyGrid:
 
         ``copy_shift`` is the outermost fixed-mm copy offset in user units. It
         widens only the canvas margin: copy offsets never enter a collision
-        radius or the occupancy grid.
+        radius or the occupancy grid. The ``ink`` array mirrors ``cells`` for
+        vectorised lookup; the dict stays the undo source of truth.
         """
         grace = RECENCY_FACTOR * lattice
         width, height = CANVAS_UNITS
+        ink = self.ink
         for sample in samples:
             current = arc_len + sample.arc_len
             h = half_width * abs(sample.s)
@@ -90,13 +105,17 @@ class OccupancyGrid:
             if not (strand_margin <= sample.x <= width - strand_margin
                     and strand_margin <= sample.y <= height - strand_margin):
                 return False
+            threshold = current - grace - 1e-9
             for cx, cy, radius in collision_discs(sample, h):
                 if not canvas_fits(cx, cy, radius):
                     return False
-                for key in self._iter_disc_cells(cx, cy, radius):
-                    stored = self.cells.get(key)
-                    if stored is not None and stored < current - grace - 1e-9:
-                        return False
+                base_x, base_y = _cell(cx, cy)
+                offsets = _disc_offset_array(round(radius, 3))
+                xs = offsets[:, 0] + base_x
+                ys = offsets[:, 1] + base_y
+                stored = ink[ys, xs]
+                if np.any((~np.isnan(stored)) & (stored < threshold)):
+                    return False
         return True
 
     def stamp(
@@ -110,6 +129,7 @@ class OccupancyGrid:
         del lattice
         entry: list[tuple[tuple[int, int], float | None]] = []
         touched: set[tuple[int, int]] = set()
+        ink = self.ink
         for sample in samples:
             current = arc_len + sample.arc_len
             h = half_width * abs(sample.s)
@@ -122,6 +142,7 @@ class OccupancyGrid:
                         touched.add(key)
                         entry.append((key, old))
                     self.cells[key] = current
+                    ink[key[1], key[0]] = current
         self.journal.append(entry)
         return len(self.journal) - 1
 
@@ -130,8 +151,11 @@ class OccupancyGrid:
         if move_id != len(self.journal) - 1:
             raise ValueError(f"move {move_id} is not the last committed move")
         entry = self.journal.pop()
+        ink = self.ink
         for key, old in reversed(entry):
             if old is None:
                 self.cells.pop(key, None)
+                ink[key[1], key[0]] = np.nan
             else:
                 self.cells[key] = old
+                ink[key[1], key[0]] = old
