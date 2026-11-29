@@ -17,7 +17,12 @@ PALETTE_STRANDS_FIXED = "palette_strands_fixed"
 
 
 class RenderRequest(BaseModel):
-    """One deterministic ribbon draft. ``seed`` is an unsigned 32-bit integer."""
+    """One deterministic ribbon draft. ``seed`` is an unsigned 32-bit integer.
+
+    ``crossings`` defaults to false: the walk MUST NOT offer the ribbon-narrowing
+    moves (twist, pinch) unless the client asks for them, so a default draft has
+    no strand crossing. With the flag on, both moves join the candidates.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -28,6 +33,7 @@ class RenderRequest(BaseModel):
     pen_tip_mm: float = Field(default=1.0, ge=0.2, le=3.0)
     copies_per_strand: int = Field(default=2, ge=1, le=4)
     offset_mm: float = Field(default=0.5, ge=0.0, le=2.0)
+    crossings: bool = Field(default=False)
 
     _warnings: list[str] = PrivateAttr(default_factory=list)
 
