@@ -46,10 +46,11 @@ from backend.ribbon.geometry import (
 )
 
 #: Fixed candidate weights. Higher wins; ties use ``MOVE_ORDER``.
+#: Arcs and U-turns outrank short straights so the walk spans the sheet.
 WEIGHTS: dict[str, int] = {
-    "straight": 50,
-    "arc": 20,
-    "uturn": 10,
+    "straight": 10,
+    "arc": 50,
+    "uturn": 20,
     "twist": 8,
     "pinch": 8,
     "end": 4,
@@ -144,10 +145,15 @@ def _start_state(
     rng: random.Random, strands: int,
     copies: int = 2, offset_mm: float = 0.5,
 ) -> MoveState:
-    """Seeded start with room for the ribbon, its discs and every copy."""
+    """Seeded start with room for the ribbon, its discs and every copy.
+
+    The x band is centred so the walk begins with room to grow in both
+    horizontal directions.
+    """
     _pitch, half, _lattice = lattice_metrics(strands)
     margin = half + R_EDGE_FACTOR * PITCH_UNITS + max_copy_shift(copies, offset_mm) + 2.0
-    x = rng.uniform(margin, 700.0 - margin)
+    span = 700.0 - 2.0 * margin
+    x = margin + (0.25 + 0.5 * rng.random()) * span
     y = rng.uniform(margin, 990.0 - margin)
     return MoveState(round(x, 6), round(y, 6), rng.randrange(4), 1.0)
 
@@ -155,16 +161,22 @@ def _start_state(
 def candidate_moves(
     rng: random.Random, state: MoveState, strands: int, blocked: set[str]
 ) -> list[Move]:
-    """One candidate per move type, ordered by the fixed weight table."""
+    """One candidate per move type and turn, ordered by the fixed weight table."""
     _pitch, _half, lattice = lattice_metrics(strands)
     raw: list[tuple[int, str, Move]] = [
         (0, "straight", Straight(round(rng.uniform(1.0, 4.0), 3))),
-        (1, "arc", Arc(lattice, rng.choice((-1, 1)))),
-        (2, "uturn", UTurn(lattice / 2, rng.choice((-1, 1)))),
-        (3, "twist", Twist(round(rng.uniform(2.0, 4.0), 3))),
-        (4, "pinch", Pinch(round(rng.uniform(3.0, 5.0), 3),
+    ]
+    arc_sign = rng.choice((-1, 1))
+    for turn in (arc_sign, -arc_sign):
+        raw.append((1 if turn == arc_sign else 2, "arc", Arc(lattice, turn)))
+    uturn_sign = rng.choice((-1, 1))
+    for turn in (uturn_sign, -uturn_sign):
+        raw.append((3 if turn == uturn_sign else 4, "uturn", UTurn(lattice / 2, turn)))
+    raw += [
+        (5, "twist", Twist(round(rng.uniform(2.0, 4.0), 3))),
+        (6, "pinch", Pinch(round(rng.uniform(3.0, 5.0), 3),
                           round(rng.uniform(0.05, 0.60), 3))),
-        (5, "end", End(1.5)),
+        (7, "end", End(1.5)),
     ]
     ordered = sorted(raw, key=lambda item: (-WEIGHTS[item[1]], item[0]))
     return [

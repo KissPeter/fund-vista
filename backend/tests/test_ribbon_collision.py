@@ -5,7 +5,7 @@ from __future__ import annotations
 import random
 
 from backend.ribbon.collision import OccupancyGrid, _cell, clearance_radii, collision_discs
-from backend.ribbon.geometry import MoveState, PathSample, Straight
+from backend.ribbon.geometry import MoveState, PathSample
 from backend.ribbon.walk import candidate_moves, move_signature
 
 
@@ -54,9 +54,13 @@ def test_just_undone_move_is_not_retried_from_the_same_state():
     blocked = set()
     moves = candidate_moves(rng, state, 6, blocked)
     undone = moves[0]
+    original_signatures = {
+        move_signature(move, state)
+        for move in candidate_moves(random.Random(7), state, 6, set())
+    }
     blocked.add(move_signature(undone, state))
     again = candidate_moves(random.Random(7), state, 6, blocked)
+    assert move_signature(undone, state) in original_signatures
     assert move_signature(undone, state) not in {
         move_signature(move, state) for move in again
     }
-    assert isinstance(undone, Straight)
