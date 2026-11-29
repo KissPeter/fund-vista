@@ -71,9 +71,17 @@ class OccupancyGrid:
     """2-unit cell occupancy with an undo journal keyed by move id."""
 
     def __init__(self) -> None:
-        self.cells: dict[tuple[int, int], float] = {}
-        self.journal: list[list[tuple[tuple[int, int], float | None]]] = []
         self.ink = np.full(_GRID_SHAPE, np.nan, dtype=np.float64)
+        self.journal: list[tuple[np.ndarray, np.ndarray]] = []
+
+    @property
+    def cells(self) -> dict[tuple[int, int], float]:
+        """Read-only view of inked cells for callers that inspect occupancy."""
+        ys, xs = np.nonzero(~np.isnan(self.ink))
+        return {
+            (int(x), int(y)): float(self.ink[y, x])
+            for y, x in zip(ys.tolist(), xs.tolist())
+        }
 
     def _iter_disc_cells(self, cx: float, cy: float, radius: float):
         base_x, base_y = _cell(cx, cy)
@@ -92,30 +100,33 @@ class OccupancyGrid:
 
         ``copy_shift`` is the outermost fixed-mm copy offset in user units. It
         widens only the canvas margin: copy offsets never enter a collision
-        radius or the occupancy grid. The ``ink`` array mirrors ``cells`` for
-        vectorised lookup; the dict stays the undo source of truth.
+        radius or the occupancy grid. ``ink`` is the sole occupancy store;
+        ``cells`` is a read-only view built from it. Candidate cells are
+        gathered once per sample through a flat view of ``ink``.
         """
         grace = RECENCY_FACTOR * lattice
         width, height = CANVAS_UNITS
-        ink = self.ink
+        flat = self.ink.ravel()
+        grid_width = self.ink.shape[1]
         for sample in samples:
             current = arc_len + sample.arc_len
             h = half_width * abs(sample.s)
-            strand_margin = h + copy_shift
-            if not (strand_margin <= sample.x <= width - strand_margin
-                    and strand_margin <= sample.y <= height - strand_margin):
+            margin = h + copy_shift
+            if not (margin <= sample.x <= width - margin
+                    and margin <= sample.y <= height - margin):
                 return False
             threshold = current - grace - 1e-9
+            parts: list[np.ndarray] = []
             for cx, cy, radius in collision_discs(sample, h):
                 if not canvas_fits(cx, cy, radius):
                     return False
                 base_x, base_y = _cell(cx, cy)
                 offsets = _disc_offset_array(round(radius, 3))
-                xs = offsets[:, 0] + base_x
-                ys = offsets[:, 1] + base_y
-                stored = ink[ys, xs]
-                if np.any((~np.isnan(stored)) & (stored < threshold)):
-                    return False
+                parts.append(
+                    (offsets[:, 1] + base_y) * grid_width + offsets[:, 0] + base_x
+                )
+            if (flat[np.concatenate(parts)] < threshold).any():
+                return False
         return True
 
     def stamp(
@@ -127,35 +138,39 @@ class OccupancyGrid:
     ) -> int:
         """Stamp one move and return its journal id (``lattice`` kept for symmetry)."""
         del lattice
-        entry: list[tuple[tuple[int, int], float | None]] = []
-        touched: set[tuple[int, int]] = set()
-        ink = self.ink
+        flat = self.ink.ravel()
+        width = self.ink.shape[1]
+        keys_parts: list[np.ndarray] = []
+        olds_parts: list[np.ndarray] = []
         for sample in samples:
             current = arc_len + sample.arc_len
             h = half_width * abs(sample.s)
             for cx, cy, radius in collision_discs(sample, h):
-                for key in self._iter_disc_cells(cx, cy, radius):
-                    old = self.cells.get(key)
-                    if old is not None and old >= current:
-                        continue
-                    if key not in touched:
-                        touched.add(key)
-                        entry.append((key, old))
-                    self.cells[key] = current
-                    ink[key[1], key[0]] = current
-        self.journal.append(entry)
+                base_x, base_y = _cell(cx, cy)
+                offsets = _disc_offset_array(round(radius, 3))
+                xs = offsets[:, 0] + base_x
+                ys = offsets[:, 1] + base_y
+                idx = ys * width + xs
+                old = flat[idx]
+                mask = np.isnan(old) | (old < current)
+                if not mask.any():
+                    continue
+                changed = idx[mask]
+                keys_parts.append(changed)
+                olds_parts.append(old[mask])
+                flat[changed] = current
+        if keys_parts:
+            keys = np.concatenate(keys_parts)
+            olds = np.concatenate(olds_parts)
+        else:
+            keys = np.empty(0, dtype=np.int64)
+            olds = np.empty(0, dtype=np.float64)
+        self.journal.append((keys, olds))
         return len(self.journal) - 1
 
     def undo(self, move_id: int) -> None:
         """Clear one move's cells and restore the values left by earlier moves."""
         if move_id != len(self.journal) - 1:
             raise ValueError(f"move {move_id} is not the last committed move")
-        entry = self.journal.pop()
-        ink = self.ink
-        for key, old in reversed(entry):
-            if old is None:
-                self.cells.pop(key, None)
-                ink[key[1], key[0]] = np.nan
-            else:
-                self.cells[key] = old
-                ink[key[1], key[0]] = old
+        keys, olds = self.journal.pop()
+        self.ink.ravel()[keys] = olds
