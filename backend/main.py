@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from typing import Annotated, Dict, Optional
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import field_validator
@@ -33,6 +33,8 @@ from backend.airports.ui import ui_router as airports_ui_router
 from backend.pcb.cache import configure_pcb_redis
 from backend.ribbon.cache import configure_ribbon_redis
 from backend.ribbon.router import router as ribbon_router
+from backend.three_pen.store import configure_three_pen_redis
+from backend.three_pen.router import router as three_pen_router
 from backend.wordmark.cache import configure_wordmark_redis
 from backend.wordmark.router import router as wordmark_router
 from backend.jobs.router import router as jobs_router
@@ -47,6 +49,7 @@ from backend.penplot.ratelimit import configure_redis
 from backend.http import tls, upstream
 from backend.penplot.router import (
     penplot_error_handler,
+    require_rate_limit,
     router as penplot_router,
     validation_error_handler,
 )
@@ -180,6 +183,8 @@ app.include_router(airports_ui_router)
 app.include_router(wordmark_router)
 # Ribbon patterns: pinned backend geometry, same versioned-before-catch-all rule.
 app.include_router(ribbon_router)
+# Three-pen custom pattern: deterministic geometry, one composer.
+app.include_router(three_pen_router, dependencies=[Depends(require_rate_limit)])
 # Airport traffic (Phase 1: availability + ingest job; Mac-only until R2).
 app.include_router(traffic_router)
 # Weather map (Phase 1: availability; render and import in Phase 2).
@@ -236,6 +241,7 @@ async def _startup() -> None:
         configure_airports_redis(redis_client)
         configure_wordmark_redis(redis_client)
         configure_ribbon_redis(redis_client)
+        configure_three_pen_redis(redis_client)
         configure_pcb_redis(redis_client)
         configure_jobs_redis(redis_client)
         configure_traffic_redis(redis_client)
@@ -248,6 +254,7 @@ async def _startup() -> None:
         configure_airports_redis(None)
         configure_wordmark_redis(None)
         configure_ribbon_redis(None)
+        configure_three_pen_redis(None)
         configure_pcb_redis(None)
         configure_jobs_redis(None)
         configure_traffic_redis(None)

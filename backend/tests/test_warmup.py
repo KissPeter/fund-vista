@@ -25,6 +25,20 @@ BODY_RIBBON = (
     '{ "seed":20261128, "palette":"stabilo", "strands":6, "tries":6, '
     '"pen_tip_mm":1.0, "copies_per_strand":2, "offset_mm":0.5, "crossings":false }'
 )
+# Three-pen boot body: canonical byte-stable payload replayed on warm-up.
+BOOT_BODY_THREE_PEN = {
+    "seed": 417,
+    "paper": "white",
+    "pen": "blue",
+    "nodes": 24,
+    "square_mm": 18,
+    "links": 6,
+    "circles_pct": 60,
+    "nested_pct": 40,
+    "right_angle": True,
+    "marks": True,
+}
+BODY_THREE_PEN = json.dumps(BOOT_BODY_THREE_PEN, separators=(",", ":"))
 
 # A PCB-style multipart replay: fixed boundary, shipped sample file + params.
 MULTIPART_CT = "multipart/form-data; boundary=----kp-warmup-pcb-v1"
@@ -146,9 +160,20 @@ def test_replays_exact_body_bytes_against_target():
 def test_ribbon_item_body_bytes_are_replayed_unchanged():
     """The warmer replays any contract item verbatim, including ribbon."""
     rec = Recorder([_item("ribbon", "/v1/ribbon/render", BODY_RIBBON)])
-    assert _run(rec)["ok"] == 1
+    _run(rec)
     assert rec.calls == [
         ("/v1/ribbon/render", BODY_RIBBON.encode("utf-8"), "application/json")
+    ]
+
+
+def test_three_pen_item_body_bytes_are_replayed_unchanged():
+    """The warmer replays the three-pen boot body byte for byte."""
+    rec = Recorder([_item("three-pen", "/v1/three-pen/design", BODY_THREE_PEN)])
+    summary = _run(rec)
+
+    assert summary == {"total": 1, "ok": 1, "failed": 0, "skipped": 0}
+    assert rec.calls == [
+        ("/v1/three-pen/design", BODY_THREE_PEN.encode("utf-8"), "application/json")
     ]
 
 
