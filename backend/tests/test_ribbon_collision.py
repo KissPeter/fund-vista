@@ -2,9 +2,18 @@
 
 from __future__ import annotations
 
+import math
 import random
 
-from backend.ribbon.collision import OccupancyGrid, _cell, clearance_radii, collision_discs
+import pytest
+
+from backend.ribbon.collision import (
+    OccupancyGrid,
+    _cell,
+    _disc_offset_array,
+    clearance_radii,
+    collision_discs,
+)
 from backend.ribbon.geometry import MoveState, PathSample
 from backend.ribbon.walk import candidate_moves, move_signature
 
@@ -38,6 +47,18 @@ def test_undo_restores_cells_stamped_by_older_moves():
     assert grid.cells == {}
 
 
+def test_undo_restores_ink_and_can_place_ignores_undone_ink():
+    grid = OccupancyGrid()
+    probe = [_sample(100, 100)]
+    key = _cell(100.0, 100.0)
+    move_id = grid.stamp(probe, 0.0, 10.0, 96.0)
+    assert grid.ink[key[1], key[0]] == 0.0
+    assert not grid.can_place(probe, 140.0, 10.0, 96.0)
+    grid.undo(move_id)
+    assert math.isnan(grid.ink[key[1], key[0]])
+    assert grid.can_place(probe, 140.0, 10.0, 96.0)
+
+
 def test_recent_ink_is_ignored_but_old_ink_hits():
     grid = OccupancyGrid()
     grid.stamp([_sample(100, 100)], 0.0, 10.0, 96.0)
@@ -64,3 +85,13 @@ def test_just_undone_move_is_not_retried_from_the_same_state():
     assert move_signature(undone, state) not in {
         move_signature(move, state) for move in again
     }
+
+
+@pytest.mark.parametrize("radius", [0.0, 0.9, 2.4, 5.0, 12.3])
+@pytest.mark.parametrize("center", [(0.0, 0.0), (123.4, 456.7), (699.0, 989.0)])
+def test_disc_offset_array_matches_disc_offsets_cell_for_cell(radius, center):
+    grid = OccupancyGrid()
+    base_x, base_y = _cell(*center)
+    offsets = _disc_offset_array(round(radius, 3))
+    actual = [(base_x + int(ox), base_y + int(oy)) for ox, oy in offsets.tolist()]
+    assert actual == list(grid._iter_disc_cells(center[0], center[1], radius))
