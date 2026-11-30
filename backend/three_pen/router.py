@@ -220,7 +220,10 @@ async def get_design(
         previous_secret=settings.hmac_previous_secret,
     )
     if not valid:
-        return _error(403, "token_invalid", f"Invalid design token: {reason}.")
+        # Verifier reasons are server-side diagnostics only; they MUST NOT
+        # reach the buyer. Keep the stable code and the 403 status.
+        log.info("three_pen.design token rejected: %s", reason)
+        return _error(403, "token_invalid", "Invalid design token.")
     sidecar = await three_pen_store.get_sidecar(design_id.lower())
     if sidecar is None:
         return _error(404, "result_not_found", "Unknown three-pen design.")

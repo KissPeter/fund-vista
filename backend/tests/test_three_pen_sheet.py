@@ -16,7 +16,6 @@ from pathlib import Path
 os.environ.setdefault("PENPLOT_DATA_DIR", tempfile.mkdtemp(prefix="penplot-three-pen-sheet-"))
 os.environ.setdefault("PENPIXEL_HMAC_SECRET", "test-penpixel-hmac-secret-0123456789abcdef")
 os.environ["REDIS_CLOUD_URL"] = "redis://127.0.0.1:1/0"
-os.environ["FUNDVISTA_UPSTREAM_MODE"] = "mock"
 os.environ["DISABLE_RATELIMIT"] = "True"
 
 import httpx

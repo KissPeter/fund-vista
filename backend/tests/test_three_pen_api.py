@@ -15,12 +15,9 @@ import time
 
 os.environ.setdefault("PENPLOT_DATA_DIR", tempfile.mkdtemp(prefix="penplot-three-pen-api-"))
 os.environ["REDIS_CLOUD_URL"] = "redis://127.0.0.1:1/0"
-os.environ["FUNDVISTA_UPSTREAM_MODE"] = "mock"
 os.environ["DISABLE_RATELIMIT"] = "True"
 
 from backend.tests.helpers import TEST_HMAC_SECRET
-
-os.environ["PENPIXEL_HMAC_SECRET"] = TEST_HMAC_SECRET
 
 import httpx
 import pytest
@@ -80,32 +77,47 @@ def test_backend_main_imports_and_registers_three_pen_route():
 @pytest.fixture(scope="module")
 def three_pen_live_client():
     """In-process uvicorn on a free loopback port with the real app."""
-    configure_three_pen_redis(None)
-    port = _free_port()
-    server = uvicorn.Server(
-        uvicorn.Config(_real_app(), host="127.0.0.1", port=port, log_level="warning")
-    )
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    base = f"http://127.0.0.1:{port}"
-    deadline = time.time() + 30.0
-    # Explicit real transport: mock mode must not intercept loopback probes.
-    with httpx.Client(timeout=2.0, transport=httpx.HTTPTransport()) as probe:
-        while time.time() < deadline:
-            try:
-                if probe.get(f"{base}/healthz").status_code == 200:
-                    break
-            except httpx.HTTPError:
-                pass
-            time.sleep(0.25)
-        else:
-            raise RuntimeError("three-pen API test server never became healthy")
+    original_settings = None
+    server = None
+    thread = None
     try:
+        configure_three_pen_redis(None)
+        # The router snapshots Settings() at import; set the signing secret on the
+        # live settings object so this fixture works regardless of collection order.
+        original_settings = penplot_router._settings
+        penplot_router._settings = original_settings.model_copy(
+            update={"hmac_secret": TEST_HMAC_SECRET}
+        )
+        port = _free_port()
+        server = uvicorn.Server(
+            uvicorn.Config(_real_app(), host="127.0.0.1", port=port, log_level="warning")
+        )
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+        deadline = time.time() + 30.0
+        # Explicit real transport: mock mode must not intercept loopback probes.
+        with httpx.Client(timeout=2.0, transport=httpx.HTTPTransport()) as probe:
+            while time.time() < deadline:
+                try:
+                    if probe.get(f"{base}/healthz").status_code == 200:
+                        break
+                except httpx.HTTPError:
+                    pass
+                time.sleep(0.25)
+            else:
+                raise RuntimeError("three-pen API test server never became healthy")
         with httpx.Client(base_url=base, timeout=60.0, transport=httpx.HTTPTransport()) as client:
             yield client
     finally:
-        server.should_exit = True
-        thread.join(timeout=10)
+        try:
+            if server is not None:
+                server.should_exit = True
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=10)
+        finally:
+            if original_settings is not None:
+                penplot_router._settings = original_settings
 
 
 def _design(client, **overrides):
@@ -242,6 +254,7 @@ def test_design_sidecar_read_requires_a_valid_token(three_pen_live_client):
     )
     assert denied.status_code == 403
     assert denied.json()["error"]["code"] == "token_invalid"
+    assert denied.json()["error"]["message"] == "Invalid design token."
     assert "plot_svg" not in denied.text
 
 
