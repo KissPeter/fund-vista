@@ -208,17 +208,33 @@ async def get_sheet(token: str) -> Response:
 @router.get("/designs/{design_id}", response_model=ThreePenCommittedDesign)
 async def get_design(
     design_id: str,
-    exp: int = Query(...),
-    sig: str = Query(..., min_length=64, max_length=64),
+    exp: str = Query(...),
+    sig: str = Query(...),
 ) -> ThreePenCommittedDesign | JSONResponse:
     settings = get_settings()
-    valid, reason = design_tokens.verify_design_token(
-        design_id=design_id.lower(),
-        exp=exp,
-        sig=sig.lower(),
-        secret=settings.hmac_secret,
-        previous_secret=settings.hmac_previous_secret,
+    lowered_design_id = design_id.lower()
+    lowered_sig = sig.lower()
+    valid = (
+        len(lowered_design_id) == 64
+        and all(c in "0123456789abcdef" for c in lowered_design_id)
+        and exp.isascii()
+        and exp.isdigit()
+        and len(lowered_sig) == 64
+        and all(c in "0123456789abcdef" for c in lowered_sig)
     )
+    reason = "malformed_token"
+    if valid:
+        try:
+            valid, reason = design_tokens.verify_design_token(
+                design_id=lowered_design_id,
+                exp=int(exp),
+                sig=lowered_sig,
+                secret=settings.hmac_secret,
+                previous_secret=settings.hmac_previous_secret,
+            )
+        except (TypeError, ValueError, UnicodeError):
+            # Token parsing is attacker-controlled; never let it become a 500.
+            valid, reason = False, "malformed_token"
     if not valid:
         # Verifier reasons are server-side diagnostics only; they MUST NOT
         # reach the buyer. Keep the stable code and the 403 status.

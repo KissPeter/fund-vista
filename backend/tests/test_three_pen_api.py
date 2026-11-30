@@ -258,6 +258,23 @@ def test_design_sidecar_read_requires_a_valid_token(three_pen_live_client):
     assert "plot_svg" not in denied.text
 
 
+def test_design_rejects_non_ascii_signature_without_internal_detail(
+    three_pen_live_client,
+):
+    configure_three_pen_redis(None)
+    denied = three_pen_live_client.get(
+        "/v1/three-pen/designs/"
+        "6cf98590512db432a8347507ffc7d62c26f86744d66598784bc49510bcfc6ece",
+        params={"exp": 1, "sig": "0" * 63 + "\u0080"},
+    )
+    assert denied.status_code == 403
+    assert denied.json() == {
+        "error": {"code": "token_invalid", "message": "Invalid design token."}
+    }
+    assert "non-ASCII" not in denied.text
+    assert "compare_digest" not in denied.text
+
+
 def test_sheet_endpoint_serves_only_valid_token_bytes(three_pen_live_client):
     configure_three_pen_redis(None)
     result = _design(three_pen_live_client).json()
