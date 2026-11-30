@@ -29,7 +29,7 @@ tracked item — see `.opencode/skills/track-work/SKILL.md`.
 | B-003 | bug | Production STL toolchain runtime install (T7 follow-up) | todo | 2026-11-24 |
 | F-010 | feature | One layered SVG for the WordPress-bridge handover (airport + traffic composite with named pen groups) | in progress | 2026-11-26 |
 | B-004 | bug | Airport traffic SVG re-inks the runway funnel and tears the paper — union-based corridor collapse + `max_corridor_passes` cap | done | 2026-11-26 |
-| F-011 | feature | Ribbon pattern generator: deterministic A4 design preview, cached drafts and layered pen-ink fulfillment | done | 2026-11-28 |
+| F-011 | feature | Ribbon pattern generator: deterministic A4 design preview, cached drafts and layered pen-ink fulfillment; optional `crossings`, diagonal lane sweeps, wider curve radii and a seed-centred mirrored palette | done | 2026-11-29 |
 
 Doc: `docs/CR-001-citymap-page-split.md`.
 Doc: `docs/CR-002-convert-performance.md`.

@@ -20,9 +20,10 @@ DAY = "2026-11-19"
 BODY_A = '{"z": 1,  "a":[2, 3]}'
 BODY_B = '{"width":210,"height":297}'
 # Ribbon boot body: non-canonical spacing so the replay must copy bytes verbatim.
+# It pins the optional `crossings` field too: the strict schema must accept it.
 BODY_RIBBON = (
     '{ "seed":20261128, "palette":"stabilo", "strands":6, "tries":6, '
-    '"pen_tip_mm":1.0, "copies_per_strand":2, "offset_mm":0.5 }'
+    '"pen_tip_mm":1.0, "copies_per_strand":2, "offset_mm":0.5, "crossings":false }'
 )
 
 # A PCB-style multipart replay: fixed boundary, shipped sample file + params.

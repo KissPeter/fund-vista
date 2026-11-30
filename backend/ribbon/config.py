@@ -22,6 +22,23 @@ CPU_BUDGET_S = 20.0
 PINCH_MIN = 0.20
 PINCH_MAX = 0.45
 
+#: Curve radius multipliers of the lattice spacing (F-011 wider curves). The
+#: first entry of each pair is the original pinned radius, the second the wide
+#: variant the walk may sample.
+ARC_RADIUS_MULTS: tuple[float, ...] = (1.0, 2.0)
+UTURN_RADIUS_MULTS: tuple[float, ...] = (0.5, 1.0)
+
+#: Lateral shifts a diagonal S-curve may produce, in lattice lane units.
+SWEEP_LANES: tuple[int, ...] = (1, 2)
+
+#: Straight run length range, user units (0.3 mm each). The shipped walk used a
+#: 1-4 unit dither that always fitted, so it absorbed every jam the ribbon met
+#: and the turn variants never fired. A run that can actually be blocked lets
+#: the sweep, the wide radii and the crossing moves do their job, and it carries
+#: ink across the sheet.
+STRAIGHT_MIN_UNITS = 3.0
+STRAIGHT_MAX_UNITS = 18.0
+
 #: Collision radii (user units). ``R_EDGE`` is ``0.4 * PITCH_UNITS``.
 R_EDGE_FACTOR = 0.4
 RECENCY_FACTOR = 1.4
