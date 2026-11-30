@@ -132,6 +132,53 @@ def test_a_stuck_walk_rebranches_before_it_collapses(monkeypatch):
     assert result.moves == ()
 
 
+def test_failed_end_at_the_target_renews_the_stuck_budget(monkeypatch):
+    """A commit at or past TARGET_MOVES resets the stuck counter, so a failed
+    End is followed by a rebranch and never retried at the same state."""
+    from backend.ribbon import walk as walk_module
+    from backend.ribbon.geometry import MoveState
+
+    monkeypatch.setattr(walk_module, "TARGET_MOVES", 2)
+    monkeypatch.setattr(walk_module, "MAX_MOVES_PER_TRY", 12)
+    monkeypatch.setattr(walk_module, "_start_state",
+                        lambda *_args, **_kwargs: MoveState(350.0, 500.0, 0, 1.0))
+    events: list[str] = []
+    calls = {"n": 0}
+    real_undo = walk_module.OccupancyGrid.undo
+
+    def fake_candidates(_rng, state, _strands, blocked, crossings=False):
+        calls["n"] += 1
+        # Offer the first move the walk has not blocked at this state, so an
+        # undone branch is never offered again, the way the real generator does.
+        for extra in range(64):
+            move = Straight(4.0 + extra / 1000.0)
+            if walk_module.move_signature(move, state) not in blocked:
+                return [move]
+        return []
+
+    def counting_end(*_args):
+        events.append("end")
+        return False
+
+    def counting_undo(self, move_id):
+        events.append("undo")
+        return real_undo(self, move_id)
+
+    monkeypatch.setattr(walk_module, "candidate_moves", fake_candidates)
+    monkeypatch.setattr(walk_module, "_try_end", counting_end)
+    monkeypatch.setattr(walk_module.OccupancyGrid, "undo", counting_undo)
+    random_walk(WalkSpec(seed=5, strands=6, tries=1))
+    # Without the reset the walk collapses after one capped stuck stretch and
+    # the last End is retried at the same state: 4 ends, 3 undos, ends 7 and 8
+    # back to back. With it every End attempt is followed by a rebranching
+    # undo, and the undo budget outlives STUCK_UNDOS because commits renew it.
+    assert events.count("end") == events.count("undo"), events
+    assert events.count("undo") > walk_module.STUCK_UNDOS, events
+    assert all(
+        events[i - 1] == "undo" for i, e in enumerate(events) if e == "end" and i
+    ), events
+
+
 def test_crossings_off_never_offers_a_narrowing_move():
     from backend.ribbon import walk as walk_module
     from backend.ribbon.geometry import Diagonal, MoveState

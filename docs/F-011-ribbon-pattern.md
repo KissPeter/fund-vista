@@ -109,11 +109,13 @@ its own stored bytes only until its cache entry ages out.
 
 ## Runtime envelope
 
-The wider radii and the sweeps add candidates per state. A default request
-(6 strands, 6 tries) walks in about 3-6 s of thread CPU and the 12-try worst
-case in about 6-9 s on the development host, inside `CPU_BUDGET_S` (20 s) and
-the shop's 60 s client timeout; peak RSS stays in the tens of megabytes, inside
-the 512 MB FastAPI Cloud limit. The rejection path uses a coarse subset probe
+The wider radii and the sweeps add candidates per state. Measured 2026-11-30
+on the development host (Apple M1, macOS 15.7.3): a default request
+(6 strands, 6 tries) walks in 3.3-3.5 s of thread CPU, and the worst wire case
+(10 strands, 12 tries, 4 copies, 2 mm, crossings on) in 15.7-17.6 s, inside
+`CPU_BUDGET_S` (20 s) and the shop's 60 s client timeout; peak RSS is about
+120 MiB for the default and about 150 MiB for the worst case, inside the 512 MB
+FastAPI Cloud limit. The rejection path uses a coarse subset probe
 (`walk.py::_fits`): failing on a subset of samples proves the whole polyline
 fails, so an accepted move is still checked sample by sample and the drawn path
 is unchanged.

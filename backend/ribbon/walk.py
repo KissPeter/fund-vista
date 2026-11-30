@@ -389,6 +389,12 @@ def random_walk(spec: WalkSpec) -> WalkResult:
                 fitted = True
                 break
             if fitted:
+                # One stuck state at a time: a commit, at any move count,
+                # renews the rebranch budget. Without the reset here, a failed
+                # End at the target would leave the counter at its cap and the
+                # same deterministic End would be retried at the same state
+                # until the try collapsed.
+                stuck_undos = 0
                 if move_count >= TARGET_MOVES:
                     if _try_end(
                         grid, state, arc_len, half, lattice,
@@ -398,7 +404,6 @@ def random_walk(spec: WalkSpec) -> WalkResult:
                         break
                     # Fall through to backtracking when End cannot be placed.
                 else:
-                    stuck_undos = 0
                     continue
 
             # Nothing fits. The path undoes its last few moves and tries a
