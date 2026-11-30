@@ -12,7 +12,7 @@ from collections.abc import Callable
 from backend.penplot import svgmeta
 from backend.ribbon.config import CANVAS_UNITS, UNIT_MM
 from backend.ribbon.geometry import P, strand_polylines
-from backend.ribbon.palette import colors_for
+from backend.ribbon.palette import colors_for, names_for
 from backend.ribbon.schemas import RenderRequest
 from backend.ribbon.walk import WalkSpec, random_walk
 
@@ -24,6 +24,7 @@ def render_ribbon(
     from backend.penplot.router import get_settings
 
     colors = colors_for(body.palette, body.strands, body.seed)
+    names = names_for(body.palette, body.strands, body.seed)
     result = random_walk(WalkSpec(
         seed=body.seed,
         strands=body.strands,
@@ -46,10 +47,15 @@ def render_ribbon(
         f'viewBox="0 0 {width} {height}">'
     ]
     # Draw order is K-1 down to 0, so k=0 (the left edge) lands on top.
+    # Group id is ``<1-based strand index>-<colour name>`` (pen-pixel-shop
+    # #1480 owner decision): one printable group per line, both copies of
+    # the strand inside it, and the index recoverable from the id, so the
+    # fulfillment mapper resolves id index ``i`` to strand ``k = i - 1`` and
+    # keeps the pen cycle the legacy ``ribbon-<k>`` ids produced.
     for k in range(body.strands - 1, -1, -1):
         color = colors[k]
         parts.append(
-            f'<g id="ribbon-{k}" fill="none" stroke="{color}" '
+            f'<g id="{k + 1}-{names[k]}" fill="none" stroke="{color}" '
             f'stroke-width="{body.pen_tip_mm / UNIT_MM:.3f}" '
             'stroke-linecap="round" stroke-linejoin="round">'
         )

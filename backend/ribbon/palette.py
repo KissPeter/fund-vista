@@ -18,7 +18,12 @@ from __future__ import annotations
 import colorsys
 import random
 
-from backend.ribbon.config import RAINBOW_HEX, STABILIO_HEX
+from backend.ribbon.config import (
+    RAINBOW_HEX,
+    RAINBOW_NAMES,
+    STABILIO_HEX,
+    STABILIO_NAMES,
+)
 from backend.ribbon.schemas import PaletteName
 
 #: Centre-colour sampling window of the seed palette (HSV).
@@ -129,4 +134,25 @@ def colors_for(palette: PaletteName, strands: int, seed: int) -> list[str]:
         return _resample(RAINBOW_HEX, strands)
     if palette == "seed":
         return [_hex(*hsv) for hsv in seed_ramp(strands, seed)]
+    raise ValueError(f"unknown ribbon palette {palette!r}")
+
+
+def names_for(palette: PaletteName, strands: int, seed: int) -> list[str]:
+    """Colour NAMES in strand order, index-aligned with :func:`colors_for`.
+
+    The ribbon render emits one group per strand, named
+    ``<1-based index>-<name>`` (pen-pixel-shop #1480 owner decision), so a
+    buyer can print each line and the fulfillment mapper can recover the
+    strand index from the id. ``stabilo`` and ``rainbow`` use the pinned name
+    tables, resampled exactly like their hex arrays; the seed-driven
+    ``seed`` palette has no pinned colours, so it MUST fall back to the
+    stable, seed-independent name ``hue-<k>`` (0-based strand index): the id
+    stays unique and still carries the strand index.
+    """
+    if palette == "stabilo":
+        return list(STABILIO_NAMES)
+    if palette == "rainbow":
+        return _resample(RAINBOW_NAMES, strands)
+    if palette == "seed":
+        return [f"hue-{k}" for k in range(strands)]
     raise ValueError(f"unknown ribbon palette {palette!r}")

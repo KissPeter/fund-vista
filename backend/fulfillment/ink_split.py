@@ -155,24 +155,52 @@ def weather_group_ink(
     return chosen
 
 
-#: Ribbon group-id prefix (``backend/ribbon/render.py``). The white-paper
-#: cycle uses only pens already present in the shop's paper/pen matrix.
-RIBBON_GROUP_PREFIX = "ribbon-"
+#: Ribbon group ids (``backend/ribbon/render.py``). Current shape (owner
+#: decision, pen-pixel-shop #1480): ``<1-based strand index>-<colour name>``,
+#: e.g. ``1-yellow`` ... ``6-violet``; the seed palette names strands
+#: ``hue-<k>``, e.g. ``3-hue-2``. The white-paper cycle uses only pens
+#: already present in the shop's paper/pen matrix.
+#: Legacy shape ``ribbon-<0-based k>``: purchased designs keep their stored
+#: bytes, so their group ids MUST still map.
+RIBBON_GROUP_RE = re.compile(r"^(\d+)-[a-z][a-z0-9-]*$")
+RIBBON_LEGACY_GROUP_PREFIX = "ribbon-"
 RIBBON_INK_ORDER: tuple[str, ...] = ("black", "red", "blue", "green")
 
 
-def ribbon_group_ink(group_id: str, pen_ink: str) -> str:
-    """Ribbon mapping: ``ribbon-<k>`` -> the pinned four-pen cycle on white.
+def _ribbon_strand_index(group_id: str) -> int | None:
+    """0-based strand index a ribbon group id carries, ``None`` if it carries
+    none. The current id is 1-based (``1-yellow`` is strand 0); the legacy
+    ``ribbon-<k>`` id was 0-based."""
+    match = RIBBON_GROUP_RE.match(group_id)
+    if match:
+        return int(match.group(1)) - 1
+    if group_id.startswith(RIBBON_LEGACY_GROUP_PREFIX):
+        suffix = group_id[len(RIBBON_LEGACY_GROUP_PREFIX):]
+        if suffix.isdigit():
+            return int(suffix)
+    return None
 
-    Black and electric-blue paper allow only the white pen, so every strand
-    collapses to that pen. All other group ids ride the Pen ink.
+
+def is_ribbon_group(group_id: str) -> bool:
+    """True for a ribbon strand group id, current or legacy shape."""
+    return _ribbon_strand_index(group_id) is not None
+
+
+def ribbon_group_ink(group_id: str, pen_ink: str) -> str:
+    """Ribbon mapping: strand index -> the pinned four-pen cycle on white.
+
+    The strand index comes out of the group id (``i-<colour>`` -> strand
+    ``i - 1``, legacy ``ribbon-<k>`` -> strand ``k``), so a strand resolves
+    the same pen under both id shapes (pen-pixel-shop #1480). Black and
+    electric-blue paper allow only the white pen, so every strand collapses
+    to that pen. All other group ids ride the Pen ink.
     """
-    suffix = group_id[len(RIBBON_GROUP_PREFIX):] if group_id.startswith(RIBBON_GROUP_PREFIX) else ""
-    if not suffix.isdigit():
+    strand = _ribbon_strand_index(group_id)
+    if strand is None:
         return pen_ink
     if pen_ink == "white":
         return "white"
-    return RIBBON_INK_ORDER[int(suffix) % len(RIBBON_INK_ORDER)]
+    return RIBBON_INK_ORDER[strand % len(RIBBON_INK_ORDER)]
 
 
 def _find_top_level_groups(svg_text: str) -> tuple[str, list[tuple[str, str | None]]]:

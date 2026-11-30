@@ -442,19 +442,46 @@ RUNWAY_INK_GROUPS: tuple[str, ...] = ("runways", "osm-runways", "runway")
 #: ``layer_groups`` keeps each as its own ``<g>`` of the convert result.
 LAYER_GROUP_PREFIX = "traffic-"
 
-#: Every renderer id prefix that ``layer_groups`` preserves. ``ribbon-<k>`` is
-#: included so the fulfillment pen mapper can recolour each ribbon strand;
-#: ids outside these prefixes keep the unchanged one-group behaviour.
-LAYER_GROUP_PREFIXES: tuple[str, ...] = (LAYER_GROUP_PREFIX, "ribbon-")
+#: Ribbon strand groups (``backend/ribbon/render.py``): the current id is
+#: ``<1-based strand index>-<colour name>`` (pen-pixel-shop #1480 owner
+#: decision), so the index leads and no literal prefix can select the set;
+#: the legacy ``ribbon-<k>`` ids of purchased drafts are preserved too. The
+#: colour vocabulary is pinned: ``STABILIO_NAMES`` + ``RAINBOW_NAMES`` in
+#: ``backend/ribbon/config.py`` plus the seed palette's ``hue-<k>`` fallback;
+#: ``test_group_ids_pass_the_vector_layer_pattern`` pins the sync, so a new
+#: palette colour MUST update this pattern. Matching is deliberately exact
+#: (not "any digit-prefixed id"): ``layer_groups`` converts run on buyer
+#: uploads too, and an upload's ``1-<word>`` group MUST NOT start splitting
+#: into layers because of the ribbon.
+RIBBON_LAYER_GROUP_RE = re.compile(
+    r"^(?:\d+-(?:yellow|red|blue|green|brown|violet|orange|cyan|hue-\d+)|ribbon-\d+)$"
+)
 
-LayerPrefix = str | tuple[str, ...]
+#: Every renderer group selector that ``layer_groups`` preserves: a literal
+#: id prefix (``str``) or a compiled id pattern. Ids outside these keep the
+#: unchanged one-group behaviour.
+LAYER_GROUP_PREFIXES: tuple[str | re.Pattern[str], ...] = (
+    LAYER_GROUP_PREFIX, RIBBON_LAYER_GROUP_RE,
+)
+
+LayerPrefix = str | tuple[str | re.Pattern[str], ...]
 
 
 def _matches_layer_prefix(group_id: str, prefix: LayerPrefix) -> bool:
-    """True when ``group_id`` belongs to one of the preserved layer groups."""
-    if isinstance(prefix, str):
-        return group_id.startswith(prefix)
-    return any(group_id.startswith(part) for part in prefix)
+    """True when ``group_id`` belongs to one of the preserved layer groups.
+
+    An entry is either a literal id prefix or a compiled pattern matched
+    against the whole id, so id shapes without a stable prefix (the ribbon's
+    ``<index>-<colour>`` groups) are preservable.
+    """
+    parts = (prefix,) if isinstance(prefix, str) else prefix
+    for part in parts:
+        if isinstance(part, re.Pattern):
+            if part.match(group_id):
+                return True
+        elif group_id.startswith(part):
+            return True
+    return False
 
 
 #: Exact ids of the shop's 3D city view groups (``<g id="buildings">`` and
@@ -498,8 +525,9 @@ def parse_svg_vectors_layers(
     float, float, list[str],
 ]:
     """Like :func:`parse_svg_vectors`, but every ``<g>`` whose id starts with
-    one of ``layer_prefix``'s parts (the renderer's layer groups) comes back as
-    its own polyline list, keyed by the group id, in document order.
+    one of ``layer_prefix``'s prefixes or matches one of its patterns (the
+    renderer's layer groups) comes back as its own polyline list, keyed by
+    the group id, in document order.
 
     Returns ``(loose_polylines, layers, width_px, height_px, warnings)``; the
     loose list is everything outside a layer group. One coordinate space.
@@ -1051,6 +1079,7 @@ __all__ = [
     "RUNWAY_INK_GROUPS",
     "LAYER_GROUP_PREFIX",
     "LAYER_GROUP_PREFIXES",
+    "RIBBON_LAYER_GROUP_RE",
     "CITY_LAYER_GROUP_IDS",
     "parse_svg_vectors",
     "parse_svg_vectors_tagged",

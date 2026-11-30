@@ -7,8 +7,14 @@ import re
 
 import pytest
 
-from backend.ribbon.config import RAINBOW_HEX, STABILIO_HEX
-from backend.ribbon.palette import colors_for, mirrored_offsets, seed_centre, seed_ramp
+from backend.ribbon.config import RAINBOW_HEX, RAINBOW_NAMES, STABILIO_HEX, STABILIO_NAMES
+from backend.ribbon.palette import (
+    colors_for,
+    mirrored_offsets,
+    names_for,
+    seed_centre,
+    seed_ramp,
+)
 from backend.ribbon.render import render_ribbon
 from backend.ribbon.schemas import RenderRequest
 
@@ -27,6 +33,33 @@ def _circular(first: float, second: float) -> float:
 def test_stabilo_returns_pinned_six_in_order():
     assert colors_for("stabilo", 6, 123) == list(STABILIO_HEX)
     assert len(colors_for("stabilo", 10, 123)) == 6
+
+
+def test_stabilio_back_strand_is_violet_not_black():
+    """#1480 D3 owner decision (2026-11-30): the last colour is violet. The
+    shipped stabilo palette MUST NOT carry the black strand again."""
+    assert STABILIO_HEX[-1] == "#9b59b6"
+    assert "#1a1a1a" not in STABILIO_HEX
+    assert colors_for("stabilo", 6, 20261128)[-1] == "#9b59b6"
+
+
+def test_names_are_index_aligned_with_the_pinned_hexes():
+    """#1480 owner decision: every strand group carries its colour NAME; the
+    name tables MUST keep the index alignment of the hex tables."""
+    assert names_for("stabilo", 6, 123) == list(STABILIO_NAMES)
+    assert len(STABILIO_NAMES) == len(STABILIO_HEX)
+    assert STABILIO_NAMES == ("yellow", "red", "blue", "green", "brown", "violet")
+    assert names_for("rainbow", 7, 123) == list(RAINBOW_NAMES)
+    assert len(RAINBOW_NAMES) == len(RAINBOW_HEX)
+    three = names_for("rainbow", 3, 123)
+    assert three == [RAINBOW_NAMES[0], RAINBOW_NAMES[3], RAINBOW_NAMES[6]]
+    # Resampled counts: name i always describes hex i (same source index).
+    hex_to_name = dict(zip(RAINBOW_HEX, RAINBOW_NAMES))
+    assert [hex_to_name[h] for h in colors_for("rainbow", 10, 7)] == names_for("rainbow", 10, 7)
+    # The seed ramp is seed-derived, so it uses the stable index name instead.
+    assert names_for("seed", 6, 20261128) == [f"hue-{k}" for k in range(6)]
+    with pytest.raises(ValueError):
+        names_for("unknown", 6, 1)
 
 
 def test_stabilo_and_rainbow_are_pinned_not_seed_driven():
@@ -126,7 +159,9 @@ def test_first_and_last_colours_land_on_opposite_edges():
     svg, _counts, _warnings = render_ribbon(
         RenderRequest(seed=9, palette="rainbow", strands=4)
     )
-    strokes = re.findall(r'<g id="ribbon-(\d+)"[^>]*stroke="(#[0-9a-f]{6})"', svg)
+    # Group ids are ``<1-based index>-<colour name>`` (#1480); sorting on the
+    # index restores strand order 0..K-1.
+    strokes = re.findall(r'<g id="(\d+)-[a-z][a-z0-9-]*"[^>]*stroke="(#[0-9a-f]{6})"', svg)
     strokes.sort(key=lambda item: int(item[0]))
     assert strokes[0][1] == colors_for("rainbow", 4, 9)[0]
     assert strokes[-1][1] == colors_for("rainbow", 4, 9)[-1]
@@ -138,7 +173,9 @@ def test_render_uses_the_mirrored_seed_order_end_to_end():
     svg, _counts, _warnings = render_ribbon(
         RenderRequest(seed=20261128, palette="seed", strands=6)
     )
-    strokes = re.findall(r'<g id="ribbon-(\d+)"[^>]*stroke="(#[0-9a-f]{6})"', svg)
+    # ``<1-based index>-hue-<k>`` ids (#1480): the seed palette names each
+    # strand by its index, the hex still comes from the mirrored ramp.
+    strokes = re.findall(r'<g id="(\d+)-hue-\d+"[^>]*stroke="(#[0-9a-f]{6})"', svg)
     strokes.sort(key=lambda item: int(item[0]))
     painted = [color for _index, color in strokes]
     assert painted == colors_for("seed", 6, 20261128)

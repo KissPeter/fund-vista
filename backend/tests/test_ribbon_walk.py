@@ -10,7 +10,12 @@ import pytest
 
 from backend.cancel import ClientCancelled
 from backend.ribbon.collision import OccupancyGrid
-from backend.ribbon.config import BACKTRACKS
+from backend.ribbon.config import (
+    BACKTRACKS,
+    PINCH_MIN,
+    PITCH_UNITS,
+    START_STAGGER_UNITS,
+)
 from backend.ribbon.geometry import Straight
 from backend.ribbon.render import render_ribbon
 from backend.ribbon.schemas import RenderRequest
@@ -126,6 +131,9 @@ def test_a_stuck_walk_rebranches_before_it_collapses(monkeypatch):
     monkeypatch.setattr(walk_module.OccupancyGrid, "undo", counting_undo)
     result = random_walk(WalkSpec(seed=5, strands=6, tries=1))
     # The two stuck states undid the last moves first; only then the collapse.
+    # (No opening move is pre-committed: pen-pixel-shop #1480 restored the
+    # shipped rng draw order, and the comb-free start comes from the strand
+    # stagger in ``strand_polylines``, not from a forced first move.)
     assert undos == [1, 0], undos
     assert len(end_attempts) == 1
     assert result.complete is False
@@ -211,8 +219,18 @@ def test_crossings_on_offers_both_narrowing_moves():
     assert 10 < twist_states < 80 and 10 < pinch_states < 80, (twist_states, pinch_states)
     kinds = set()
     for draw in range(80):
-        kinds |= {type(move) for move in walk_module.candidate_moves(
-            random.Random(draw), MoveState(300.0, 400.0, 0), 6, set(), True)}
+        moves = walk_module.candidate_moves(
+            random.Random(draw), MoveState(300.0, 400.0, 0), 6, set(), True)
+        kinds |= {type(move) for move in moves}
+        for move in moves:
+            # #1480 refinement: at the 2.0-unit sampling step the twist spans
+            # 24-40 units (13-21 samples) so the swap reads as an X, not a
+            # kink; the pinch spans 30-45 units so its ramp keeps the
+            # perpendicular gap of adjacent lines above the nib.
+            if isinstance(move, Twist):
+                assert 24.0 <= move.length <= 40.0, move.length
+            if isinstance(move, Pinch):
+                assert 30.0 <= move.length <= 45.0, move.length
     assert Twist in kinds and Pinch in kinds
 
 
@@ -243,24 +261,139 @@ def test_walk_without_crossings_commits_no_narrowing_move():
     assert result.arc_length > 200.0
 
 
-def test_a_committed_twist_still_flips_the_strand_order():
-    """The X crossing survives the walk: the twist mirrors the strand sides."""
+def test_a_committed_twist_weaves_at_full_width_and_restores_the_order():
+    """#1480 D2: the committed twist keeps ``s = 1.0`` and blends the strand
+    order out and back inside its own segment. The old negative-scale mirror
+    (permanent bundle) is gone from the contract."""
     from backend.ribbon import walk as walk_module
-    from backend.ribbon.geometry import lattice_metrics, strand_offset
+    from backend.ribbon.geometry import lattice_metrics, strand_offset, strand_offset_blend
 
     result = random_walk(WalkSpec(seed=20261128, strands=6, tries=2, crossings=True))
     names = [walk_module.move_name(committed.move) for committed in result.moves]
-    assert "twist" in names and "pinch" in names, names
+    # #1480 owner rule: crossings-on MUST commit at least one visible weave
+    # (the promoted twist lands in the middle window); the pinch stays an
+    # optional rare variant under its pinned weight.
+    assert "twist" in names, names
     pitch, _half, _lattice = lattice_metrics(6)
     twist = next(c for c in result.moves if walk_module.move_name(c.move) == "twist")
-    assert twist.samples[-1].s == -1.0
-    assert strand_offset(5, 6, pitch, twist.samples[-1].s) < 0.0
-    assert strand_offset(5, 6, pitch, twist.samples[0].s) > 0.0
-    pinch = next(c for c in result.moves if walk_module.move_name(c.move) == "pinch")
-    # The pinch narrows and opens again without swapping the sides.
-    assert abs(pinch.samples[-1].s) == pytest.approx(1.0, abs=1e-6)
-    assert strand_offset(5, 6, pitch, pinch.samples[0].s) * strand_offset(
-        5, 6, pitch, pinch.samples[-1].s) > 0.0
+    # Full width across the whole weave, and no sample leaves the blend range.
+    assert all(sample.s == pytest.approx(1.0) for sample in twist.samples)
+    assert all(0.0 <= sample.swap <= 1.0 for sample in twist.samples)
+    # The order leaves and returns: blend 0 at both ends (the crossings-off
+    # plain order), a real crossing (blend >= 0.5) in between.
+    assert twist.samples[0].swap == 0.0 and twist.samples[-1].swap == 0.0
+    assert max(sample.swap for sample in twist.samples) >= 0.5
+    # At full blend strand 0 rides its PAIR partner's plain offset (the
+    # braid swap, #1480 refinement: two strands cross, not all six), at zero
+    # blend it rides its own (the pinned, byte-identical default).
+    assert strand_offset_blend(0, 6, pitch, 1.0, 1.0) == strand_offset(1, 6, pitch, 1.0)
+    assert strand_offset_blend(0, 6, pitch, 1.0, 0.0) == strand_offset(0, 6, pitch, 1.0)
+    pinches = [c for c in result.moves if walk_module.move_name(c.move) == "pinch"]
+    for pinch in pinches:
+        # Any committed pinch narrows within the no-touch band (#1480 D4) and
+        # opens again without swapping the sides.
+        assert pinch.samples[0].swap == 0.0
+        assert all(PINCH_MIN - 1e-12 <= sample.s <= 1.0 + 1e-12
+                   for sample in pinch.samples)
+        assert abs(pinch.samples[-1].s) == pytest.approx(1.0, abs=1e-6)
+        assert strand_offset(5, 6, pitch, pinch.samples[0].s) * strand_offset(
+            5, 6, pitch, pinch.samples[-1].s) > 0.0
+
+
+def test_committed_weaves_land_in_the_visible_middle_not_the_tail():
+    """#1480 (owner): with crossings on the walk MUST commit at least one
+    twist past the staggered strand heads and outside the last tenth of the
+    path, for every seed - the X is a feature of the ribbon, not of its end."""
+    from backend.ribbon import walk as walk_module
+    from backend.ribbon.walk import CROSSING_SPACING_UNITS, _crossing_head_arc
+
+    head_arc = _crossing_head_arc(6)
+    assert head_arc == 5 * START_STAGGER_UNITS + 2.0 * PITCH_UNITS
+    for seed in (20261128, 777, 2702369556, 1500, 7, 99):
+        result = random_walk(WalkSpec(seed=seed, strands=6, tries=2, crossings=True))
+        total = result.arc_length
+        twist_arcs = [c.arc_len for c in result.moves
+                      if walk_module.move_name(c.move) == "twist"]
+        visible = [a for a in twist_arcs if head_arc <= a <= 0.90 * total]
+        assert visible, (seed, twist_arcs, total)
+
+
+def test_promote_crossing_is_a_pure_reorder_of_the_offered_candidates():
+    """The promotion may only reorder: same members, same rng untouched, and
+    the untouched list outside the placement window (#1480)."""
+    from backend.ribbon.geometry import Arc, Pinch, Twist
+    from backend.ribbon.walk import MAX_CROSSINGS_PER_TRY, promote_crossing
+
+    head_arc = 232.0
+    moves = [Straight(5.0), Arc(96.0, 1), Twist(10.0), Pinch(7.0, 0.6)]
+    out = promote_crossing(moves, head_arc, head_arc, head_arc - 300.0, 0)
+    assert out[0] is moves[2]
+    assert len(out) == len(moves)
+    assert sorted(str(type(m)) for m in out) == sorted(str(type(m)) for m in moves)
+    # Before the staggered heads: the list stays as offered (the comb-free
+    # rule: no crossing where a strand has not started drawing yet).
+    assert promote_crossing(moves, head_arc - 1.0, head_arc, head_arc - 300.0, 0) is moves
+    # Budget spent: the pinned weight order returns.
+    assert promote_crossing(
+        moves, head_arc, head_arc, head_arc - 300.0, MAX_CROSSINGS_PER_TRY) is moves
+    # Too close to the last committed crossing: no promotion (spread rule).
+    assert promote_crossing(moves, head_arc, head_arc, head_arc - 50.0, 1) is moves
+
+
+def test_crossings_on_is_deterministic_too():
+    first = random_walk(WalkSpec(seed=20261128, strands=6, tries=2, crossings=True))
+    again = random_walk(WalkSpec(seed=20261128, strands=6, tries=2, crossings=True))
+    assert _coords(first) == _coords(again)
+    assert first.arc_length == again.arc_length
+    assert [m.signature for m in first.moves] == [m.signature for m in again.moves]
+
+
+def test_the_start_is_a_staggered_staircase_never_a_comb():
+    """#1480 (owner, variant C): strand ``k`` begins ``k * START_STAGGER_UNITS``
+    along the centre line, so the six strand starts are spread in BOTH x and
+    y - six separate parallel line ends like the end of the ribbon, never one
+    bar/comb - for EVERY seed and heading."""
+    from backend.ribbon.geometry import P, strand_polylines
+
+    for seed in (20261128, 7, 99, 4242, 555, 12345, 777, 2702369556):
+        result = random_walk(WalkSpec(seed=seed, strands=6, tries=6, crossings=False))
+        lines = strand_polylines(result.samples, 6, P, 2, 0.5)
+        starts = [
+            tuple(float(v) for v in lines[k][0].split()[0].split(","))
+            for k in range(6)
+        ]
+        xs = {round(p[0], 3) for p in starts}
+        ys = {round(p[1], 3) for p in starts}
+        assert len(xs) == 6 and len(ys) == 6, (seed, result.moves[0], starts)
+
+
+def test_no_sample_leaves_the_no_touch_band():
+    """#1480 D2/D4: no sample collapses the ribbon below the pinch floor (no
+    needle dots) and no weave blend leaves [0, 1] (no permanent mirror)."""
+    for seed in (20261128, 2702369556, 777):
+        for crossings in (False, True):
+            result = random_walk(WalkSpec(seed=seed, strands=6, tries=3, crossings=crossings))
+            assert result.samples
+            assert all(PINCH_MIN - 1e-12 <= sample.s <= 1.0 + 1e-12
+                       for sample in result.samples), seed
+            assert all(0.0 <= sample.swap <= 1.0 for sample in result.samples), seed
+
+
+def test_the_staggered_start_holds_for_ten_strands():
+    """#1480 C: the per-strand stagger is a FIXED amount, so at the largest
+    pinned strand count the start must still read as separate parallel line
+    ends (total head spread (K-1) * START_STAGGER_UNITS = 360 units) and no
+    strand degenerates at the path ends."""
+    from backend.ribbon.geometry import P, strand_polylines
+
+    for seed in (20261128, 7, 99):
+        result = random_walk(WalkSpec(seed=seed, strands=10, tries=2, crossings=True))
+        lines = strand_polylines(result.samples, 10, P, 2, 0.5)
+        starts = [tuple(float(v) for v in lines[k][0].split()[0].split(","))
+                  for k in range(10)]
+        xs = {round(p[0], 3) for p in starts}
+        ys = {round(p[1], 3) for p in starts}
+        assert len(xs) == 10 and len(ys) == 10, (seed, starts)
 
 
 def test_the_sampled_radius_variant_leads_sometimes():

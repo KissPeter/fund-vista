@@ -7,9 +7,11 @@ canvas and y grows downwards.
 
 Headings are 45-degree step indices (see ``HEADINGS``), so a walk MAY run
 diagonally, but every sampled centre line is either axis aligned or a 45-degree
-sweep. ``Twist`` and ``Pinch`` narrow the ribbon to (or near) a point, the
-moves the owner groups under "crossings": the walk only offers them when a
-request asks for crossings (see ``backend.ribbon.walk.candidate_moves``).
+sweep. ``Twist`` weaves the strand order at full ribbon width and ``Pinch``
+narrows the ribbon to the no-touch floor (see ``PINCH_MIN``); both are the
+moves the walk only offers when a request asks for crossings (see
+``backend.ribbon.walk.candidate_moves``). The ribbon keeps its full width at
+both ends: ``End`` terminates the path, it never collapses it.
 """
 
 from __future__ import annotations
@@ -25,7 +27,9 @@ from backend.ribbon.config import (
     PINCH_MAX,
     PINCH_MIN,
     PITCH_MM,
+    START_STAGGER_UNITS,
     UNIT_MM,
+    WEAVE_SWAP,
 )
 
 P = PITCH_MM / UNIT_MM
@@ -58,7 +62,7 @@ class MoveState:
 
 @dataclass(frozen=True)
 class PathSample:
-    """One centre-line point, its unit tangent, width scale and arc length."""
+    """One centre-line point, its unit tangent, width scale, weave blend and arc length."""
 
     x: float
     y: float
@@ -66,6 +70,13 @@ class PathSample:
     dy: float
     s: float
     arc_len: float
+    #: Fraction of the strand-ORDER swap at this sample (pen-pixel-shop #1480
+    #: D2): 0.0 is the plain order, 1.0 the lanes fully traded (see
+    #: ``weave_target``), between is the blend that draws the crossing. Only
+    #: ``Twist`` carries a non-zero blend, and it always returns to 0.0 by the
+    #: move's end. It is NOT the width scale: the ribbon stays full width
+    #: through a weave.
+    swap: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -93,11 +104,16 @@ class UTurn:
 
 @dataclass(frozen=True)
 class Twist:
+    """A full-width weave: the strand order swaps over ``length`` and back (#1480 D2)."""
+
     length: float
 
 
 @dataclass(frozen=True)
 class Pinch:
+    """A visible narrowing to ``target`` (clamped to ``PINCH_MIN..PINCH_MAX``),
+    never a contact: the floor keeps the strands apart (#1480 D4)."""
+
     length: float
     target: float
 
@@ -120,6 +136,8 @@ class Diagonal:
 
 @dataclass(frozen=True)
 class End:
+    """Terminal stub: it closes the path at full width, never collapsed (#1480 D4)."""
+
     length: float = 1.5
 
 
@@ -238,8 +256,10 @@ def _diagonal_local(move: Diagonal, distance: float) -> tuple[float, float, floa
     return origin_x + rx, origin_y + ry, tx, ty
 
 
-def _point_for(move: Move, state: MoveState, distance: float) -> tuple[float, float, float, float, float]:
-    """Point, tangent and scale at ``distance`` along ``move`` from ``state``."""
+def _point_for(
+    move: Move, state: MoveState, distance: float
+) -> tuple[float, float, float, float, float, float]:
+    """Point, tangent, width scale and weave blend at ``distance`` along ``move``."""
     if isinstance(move, (Arc, UTurn)):
         radius = move.radius
         total = radius * (math.pi / 2 if isinstance(move, Arc) else math.pi)
@@ -247,17 +267,26 @@ def _point_for(move: Move, state: MoveState, distance: float) -> tuple[float, fl
         px, py, dx, dy = _curve_local(radius, total, move.turn, t)
         rx, ry = _rotate_local(px, py, state.heading)
         tx, ty = _rotate_local(dx, dy, state.heading)
-        return state.x + rx, state.y + ry, tx, ty, state.s
+        return state.x + rx, state.y + ry, tx, ty, state.s, 0.0
     if isinstance(move, Diagonal):
         px, py, dx, dy = _diagonal_local(move, distance)
         rx, ry = _rotate_local(px, py, state.heading)
         tx, ty = _rotate_local(dx, dy, state.heading)
-        return state.x + rx, state.y + ry, tx, ty, state.s
+        return state.x + rx, state.y + ry, tx, ty, state.s, 0.0
     dx, dy = HEADINGS[state.heading % 8]
     x, y = state.x + dx * distance, state.y + dy * distance
     fraction = distance / move.length if move.length else 0.0
+    swap = 0.0
     if isinstance(move, Twist):
-        s = 1.0 - 2.0 * fraction
+        # The weave (pen-pixel-shop #1480 D2): the ribbon MUST keep its full
+        # width (``s`` stays 1.0) while the strand ORDER crosses over and back.
+        # The blend ramps 0 -> 1 -> 0 over the move, so every strand pair
+        # swaps sides twice, draws a visible X at half blend, and the order is
+        # restored at the move's end. The old negative-``s`` mirror is gone:
+        # it collapsed the ribbon into one overlapping bundle that never
+        # opened again.
+        s = 1.0
+        swap = 1.0 - abs(1.0 - 2.0 * fraction)
     elif isinstance(move, Pinch):
         target = clamp_pinch(move.target)
         if fraction <= 1.0 / 3.0:
@@ -266,11 +295,12 @@ def _point_for(move: Move, state: MoveState, distance: float) -> tuple[float, fl
             s = target
         else:
             s = target + (1.0 - target) * (fraction - 2.0 / 3.0) * 3.0
-    elif isinstance(move, End):
-        s = 1.0 - fraction
     else:
+        # ``End`` falls through here: it MUST terminate the path at full
+        # width, never collapse it (#1480 D4: the collapse to ``s = 0`` is
+        # what drew the ladder/rung artifact at the ribbon end).
         s = state.s
-    return x, y, dx, dy, s
+    return x, y, dx, dy, s, swap
 
 
 def move_length(move: Move) -> float:
@@ -285,9 +315,14 @@ def move_length(move: Move) -> float:
 
 
 def end_state(move: Move, state: MoveState) -> MoveState:
-    """State at the end of a committed move."""
+    """State at the end of a committed move.
+
+    ``Twist`` and ``End`` MUST both leave the ribbon at full width: the weave
+    restores the strand order inside its own segment (#1480 D2) and the end
+    simply terminates the path (#1480 D4).
+    """
     length = move_length(move)
-    x, y, _dx, _dy, s = _point_for(move, state, length)
+    x, y, _dx, _dy, s, _swap = _point_for(move, state, length)
     heading = state.heading
     if isinstance(move, Arc):
         heading = (state.heading + move.turn * 2) % 8
@@ -295,12 +330,8 @@ def end_state(move: Move, state: MoveState) -> MoveState:
         heading = (state.heading + 4) % 8
     elif isinstance(move, Diagonal):
         heading = state.heading % 8
-    elif isinstance(move, Twist):
-        s = -1.0
     elif isinstance(move, Pinch):
         s = 1.0
-    elif isinstance(move, End):
-        s = 0.0
     return MoveState(round(x, 6), round(y, 6), heading, s)
 
 
@@ -315,14 +346,52 @@ def sample_centerline(
     samples: list[PathSample] = []
     for index in range(count + 1):
         distance = length * index / count
-        x, y, dx, dy, s = _point_for(move, state, distance)
-        samples.append(PathSample(x, y, dx, dy, s, distance))
+        x, y, dx, dy, s, swap = _point_for(move, state, distance)
+        samples.append(PathSample(x, y, dx, dy, s, distance, swap))
     return samples, end_state(move, state)
 
 
 def strand_offset(k: int, K: int, pitch: float, s: float) -> float:
     """Signed offset of strand ``k`` from the centre line at scale ``s``."""
     return (k - (K - 1) / 2) * pitch * s
+
+
+def weave_target(k: int, K: int) -> int:
+    """The lane index strand ``k`` blends toward inside a weave swap.
+
+    ``WEAVE_SWAP`` selects the permutation (see ``backend.ribbon.config``):
+    ``"pair"`` trades neighbouring lanes (the braid, the pinned default:
+    each crossing is two strands over a readable length), ``"mirror"``
+    reverses the whole order (every pair crosses at once, the rejected
+    knot). Both are involutions, so the blend returns the order at swap 0.
+    """
+    if WEAVE_SWAP == "mirror":
+        return K - 1 - k
+    if k % 2 == 0:
+        return k + 1 if k + 1 < K else k
+    return k - 1
+
+
+def strand_offset_blend(
+    k: int, K: int, pitch: float, s: float, swap: float
+) -> float:
+    """Signed offset of strand ``k`` with a fractional strand-ORDER swap.
+
+    The offset is the linear blend between the plain offset of strand ``k``
+    and the plain offset of its weave target (``weave_target(k, K)``, see
+    ``WEAVE_SWAP``; pen-pixel-shop #1480 D2). At ``swap == 0.0`` the result
+    is exactly ``strand_offset(k, K, pitch, s)`` (the pinned non-crossing
+    contract, kept short-circuited so the crossings-off render stays
+    byte-identical); at ``1.0`` the lanes are fully traded while the ribbon
+    keeps its width.
+    """
+    plain = strand_offset(k, K, pitch, s)
+    if swap == 0.0:
+        return plain
+    mirror = strand_offset(weave_target(k, K), K, pitch, s)
+    if swap >= 1.0:
+        return mirror
+    return plain + (mirror - plain) * swap
 
 
 def max_copy_shift(copies: int, offset_mm: float) -> float:
@@ -340,22 +409,49 @@ def max_copy_shift(copies: int, offset_mm: float) -> float:
 def strand_polylines(
     samples: Sequence[PathSample], K: int, pitch: float,
     copies: int, offset_mm: float,
+    stagger_units: float = START_STAGGER_UNITS,
 ) -> list[list[str]]:
     """Return ``points`` attributes indexed by strand, then by copy.
 
     Copy offsets are fixed in millimetres and do not scale with ``s``. They
     never enter the collision radii (which use the centre line only).
+
+    Entry stagger (#1480 owner decision): strand ``k`` begins drawing at
+    ``k * stagger_units`` along the centre line, so the six start ends lie at
+    different path positions and are spread in BOTH x and y - six separate
+    parallel line ends like the ribbon's end, never a comb on one line. The
+    stagger only truncates each strand's head: the offset curves (the laid
+    ink, the collision band) are untouched, and strands cannot overlap each
+    other because their pitch stays ``PITCH_UNITS * s`` with ``s >= PINCH_MIN``
+    (the no-touch rule) outside the deliberate weave crossings. A path shorter
+    than the demanded stagger keeps a minimum of two points per strand, so a
+    strand never degenerates to a dot.
     """
     offset_units = offset_mm / UNIT_MM
+    # Global arc position of every sample along the concatenated centre line
+    # (chord accumulation: pure, deterministic, sampling step <= 2.0 units).
+    positions: list[float] = []
+    if samples:
+        run = 0.0
+        positions.append(0.0)
+        for previous, current in zip(samples, samples[1:]):
+            run += math.dist((previous.x, previous.y), (current.x, current.y))
+            positions.append(run)
+    headroom = max(0, len(samples) - 2)
     out: list[list[str]] = []
     for k in range(K):
+        need = k * stagger_units
+        first = 0
+        if need > 0.0:
+            while first < headroom and positions[first] < need:
+                first += 1
         strand_lines: list[str] = []
         for copy in range(copies):
             shift = (copy - (copies - 1) / 2) * offset_units
             points: list[str] = []
-            for sample in samples:
+            for sample in samples[first:]:
                 nx, ny = -sample.dy, sample.dx
-                offset = strand_offset(k, K, pitch, sample.s) + shift
+                offset = strand_offset_blend(k, K, pitch, sample.s, sample.swap) + shift
                 points.append(f"{sample.x + nx * offset:.3f},{sample.y + ny * offset:.3f}")
             strand_lines.append(" ".join(points))
         out.append(strand_lines)
