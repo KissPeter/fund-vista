@@ -76,7 +76,13 @@ def layout_scale(
 
 
 #: A layer group id is copied into markup: only plain id characters pass.
-_SAFE_GROUP_ID = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
+#: Leading digits are allowed (pen-pixel-shop #1480: the ribbon's colour
+#: groups are ``<1-based index>-<colour>``, e.g. ``1-red``): the id is copied
+#: into ``id="..."`` and matched as an attribute value, so the character
+#: class (no quotes, spaces, angle brackets) is the injection guard, not the
+#: first character. XML/HTML5/SVG 2 permit digit-first ids and the ink-split
+#: mapper treats ids as opaque text.
+_SAFE_GROUP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
 
 def to_svg(

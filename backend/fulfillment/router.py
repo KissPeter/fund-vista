@@ -477,7 +477,7 @@ def _composite_style(
                 labels[gid] = f"{ink} {gid}"
     elif kind == "ribbon" and convert.layer_groups:
         for gid in composite.layers:
-            if gid.startswith(splitter.RIBBON_GROUP_PREFIX):
+            if splitter.is_ribbon_group(gid):
                 ink = group_ink(gid)
                 colors[gid] = splitter.INK_HEX.get(ink, "")
                 labels[gid] = f"{ink} pen ({gid})"

@@ -8,7 +8,10 @@ so far instead of raising.
 
 The vocabulary is straight, 90-degree turn, U-turn and diagonal sweep, in a
 tight and a wide radius variant each; ``Twist`` and ``Pinch`` are the crossing
-moves and only join the candidates when the request asks for crossings.
+moves and only join the candidates when the request asks for crossings. When
+it does, an offered twist is promoted into the visible middle of the path
+(past the staggered strand heads, spaced, capped: see ``CROSSING_SPACING_UNITS``)
+so the weave reads as an X where the buyer sees it, not as a knot at the tail.
 
 The budget is measured in thread CPU seconds, not wall seconds: a paused or
 scheduled-out worker must not change which path a cached request gets.
@@ -31,6 +34,7 @@ from backend.ribbon.config import (
     MAX_TRIES,
     PITCH_UNITS,
     R_EDGE_FACTOR,
+    START_STAGGER_UNITS,
     STRAIGHT_MAX_UNITS,
     STRAIGHT_MIN_UNITS,
     SWEEP_LANES,
@@ -101,10 +105,28 @@ UTURN_LEAD_CHANCE = 0.35
 CROSSING_MOVES: frozenset[str] = frozenset({"twist", "pinch"})
 
 #: Chance that the crossing moves join the candidates at one state when
-#: crossings are on. They are cheap to place (the ribbon squeezes to a point),
-#: so offering them at every state braids the whole ribbon into X's instead of
-#: marking a few crossings in it.
+#: crossings are on. A weave keeps the ribbon at full width, so it needs a
+#: clear corridor of its own (the old point-collapse fit anywhere and braided
+#: the whole ribbon); offering it at every state would still overdo it, so
+#: this rate marks a few crossings in the drawing instead.
 CROSSING_CHANCE = 0.35
+
+#: Crossing placement policy (pen-pixel-shop #1480 owner requirement: the
+#: weave MUST be visible where the ribbon actually runs, not buried at the
+#: path's tail, and MUST NOT knot together with the staggered strand heads).
+#: A crossing (``Twist``/``Pinch``) may only be committed when the walk is
+#: past ``_crossing_head_arc`` (every strand is already drawing), at least
+#: ``CROSSING_SPACING_UNITS`` of arc after the last committed crossing (the
+#: X's spread across the sheet), below ``MAX_CROSSINGS_PER_TRY``, and only
+#: when the continuation probe finds room to keep running after it (a
+#: crossing MUST NOT be the last thing before the end, or the tail ends in
+#: the weave). Inside that window an offered ``Twist`` is also PROMOTED to
+#: the head of the candidate list (a pure reorder: the rng stream and the
+#: candidate set are untouched) so the X is a feature of the ribbon, not an
+#: accident of the jam order: outside open corridor a full-width weave loses
+#: to the turns on weight and only ever lands in the last few percent.
+CROSSING_SPACING_UNITS = 300.0
+MAX_CROSSINGS_PER_TRY = 3
 
 TARGET_MOVES = 40
 MAX_MOVES_PER_TRY = 80
@@ -189,7 +211,7 @@ def move_signature(move: Move, state: MoveState) -> str:
     """State-qualified signature used to avoid retrying an undone move."""
     name = move_name(move)
     parts: list[str] = [name, f"{state.x:.3f}", f"{state.y:.3f}", str(state.heading),
-                        f"{state.s:.3f}"]
+                        f"{state.s:.3f}", f"{state.swap:.3f}"]
     if isinstance(move, (Straight, Twist, Pinch)):
         parts.append(f"{move.length:.3f}")
     if isinstance(move, (Arc, UTurn)):
@@ -208,7 +230,11 @@ def _start_state(
     """Seeded start with room for the ribbon, its discs and every copy.
 
     The x band is centred so the walk begins with room to grow in both
-    horizontal directions.
+    horizontal directions. The draw order (x, y, heading) is the shipped
+    order and MUST NOT change: the whole walk is one stream of this
+    generator, and pen-pixel-shop #1480 keeps the pinned seeds' routes.
+    The comb-free start is produced by the strand stagger in
+    ``geometry.strand_polylines``, not by re-rolling the route.
     """
     _pitch, half, _lattice = lattice_metrics(strands)
     margin = half + R_EDGE_FACTOR * PITCH_UNITS + max_copy_shift(copies, offset_mm) + 2.0
@@ -281,16 +307,38 @@ def candidate_moves(
             raw.append((order, "sweep", diagonal(lattice, lanes, turn)))
             order += 1
     if crossings and rng.random() < CROSSING_CHANCE:
-        twist = Twist(round(rng.uniform(2.0, 4.0), 3))
-        pinch = Pinch(round(rng.uniform(3.0, 5.0), 3), round(rng.uniform(0.05, 0.60), 3))
-        # Both carry the same weight, so the emission order decides. Whichever is
-        # first usually fits the jam, so alternate: the pinch stays an extra
-        # variation instead of dead code.
+        # A weave MUST be resolved over many samples or it reads as a kinked
+        # knot, not an X (pen-pixel-shop #1480 owner refinement 2026-11-30):
+        # at the 2.0-unit sampling step the twist gives 30-45 samples across
+        # the 0 -> 1 swap ramp, so each strand glides to its traded lane and
+        # the crossing is readable at print size. The mirror swap moves the
+        # OUTERMOST strand a full 80 units laterally, so the twist is long
+        # enough for that travel to read as a graceful convergence instead of
+        # a hard corner (owner reference, 2026-12-01). A pinch MUST ramp its
+        # width smoothly: 30-45 units put the ramp (a third of the move) at
+        # 10-15 units, which keeps the perpendicular gap of adjacent drawn
+        # lines above the nib even for 10 strands (see PINCH_MIN), and its
+        # floor plateau on 5-8 samples (#1480 D4: the old 3-5 unit pinch hit
+        # the floor on ONE sample and drew a needle dot).
+        twist = Twist(round(rng.uniform(60.0, 90.0), 3))
+        pinch = Pinch(round(rng.uniform(30.0, 45.0), 3), round(rng.uniform(0.55, 0.85), 3))
+        # Both carry the same weight, so the emission order decides. The
+        # middle-window placement gate (``promote_crossing``) puts the twist
+        # first anyway in the visible region; the pinch stays a variation.
         if rng.random() < 0.5:
             raw += [(order, "twist", twist), (order + 1, "pinch", pinch)]
         else:
             raw += [(order, "pinch", pinch), (order + 1, "twist", twist)]
         order += 2
+    elif crossings:
+        # The weave is offered at EVERY state when crossings are on, so a
+        # crossing is always a candidate the placement gate can promote in the
+        # visible region (owner: the crossings MUST take effect). The draws
+        # above are kept so the seeded route does not shift. The twist is
+        # long enough to read as a graceful convergence; see the branch above
+        # for the pinned lengths.
+        raw.append((order, "twist", Twist(round(rng.uniform(60.0, 90.0), 3))))
+        order += 1
     raw.append((order, "end", End(1.5)))
     table = WEIGHTS if crossings else WEIGHTS_NO_CROSSINGS
     ordered = sorted(raw, key=lambda item: (-table[item[1]], item[0]))
@@ -309,6 +357,93 @@ def _ordered_mults(rng: random.Random, mults: tuple[float, ...]) -> tuple[float,
 
 def _concat_samples(moves: Sequence[CommittedMove]) -> list[PathSample]:
     return [sample for committed in moves for sample in committed.samples]
+
+
+def _crossing_head_arc(strands: int) -> float:
+    """Arc position from which a crossing is safe to place.
+
+    The last strand starts drawing ``(strands - 1) * START_STAGGER_UNITS``
+    along the centre line (#1480 C); a crossing placed before that would sit
+    where some strands have not even begun, which is what knotted the tail of
+    the shipped crossing renders. Two pitches of margin so the X has room to
+    open after the head.
+    """
+    return (strands - 1) * START_STAGGER_UNITS + 2.0 * PITCH_UNITS
+
+
+def promote_crossing(
+    moves: list[Move], arc_len: float, head_arc: float,
+    last_crossing_arc: float, crossings_committed: int,
+) -> list[Move]:
+    """Bring an offered ``Twist`` to the head of the candidate list.
+
+    Pure reorder (no rng draw, no candidate added or removed), so the
+    crossings-off walk and the crossings-on stream of randoms stay exactly
+    the shipped ones; a promoted twist is only taken when it passes the same
+    collision test as every other candidate. Only in the visible middle of
+    the path (past ``head_arc``), only spaced (``CROSSING_SPACING_UNITS``
+    after the last committed crossing), and only until the try spent its
+    cap (``MAX_CROSSINGS_PER_TRY`` committed crossings).
+    """
+    if crossings_committed >= MAX_CROSSINGS_PER_TRY or arc_len < head_arc:
+        return moves
+    if arc_len - last_crossing_arc < CROSSING_SPACING_UNITS:
+        return moves
+    at = next((i for i, move in enumerate(moves) if isinstance(move, Twist)), None)
+    if at is None or at == 0:
+        return moves
+    out = list(moves)
+    out.insert(0, out.pop(at))
+    return out
+
+
+def _crossing_placeable(
+    arc_len: float, head_arc: float, last_crossing_arc: float,
+    crossings_committed: int,
+) -> bool:
+    """Gate every crossing commit (promoted or weight-ranked, #1480): past
+    the staggered heads, spaced, and below the per-try cap."""
+    return (arc_len >= head_arc
+            and arc_len - last_crossing_arc >= CROSSING_SPACING_UNITS
+            and crossings_committed < MAX_CROSSINGS_PER_TRY)
+
+
+def _continuation_probes(lattice: float) -> list[Move]:
+    """Rng-free follow-up vocabulary for the continuation probe: the pinned
+    tight variants of the ordinary moves (no candidate generation, so the
+    seeded stream stays untouched)."""
+    return [
+        Straight(STRAIGHT_MIN_UNITS),
+        Arc(lattice, -1), Arc(lattice, 1),
+        UTurn(lattice / 2.0, -1), UTurn(lattice / 2.0, 1),
+        diagonal(lattice, 1, -1), diagonal(lattice, 1, 1),
+    ]
+
+
+def _crossing_continues(
+    grid: OccupancyGrid, move_samples: Sequence[PathSample], next_state: MoveState,
+    arc_len: float, half: float, lattice: float, copy_shift: float,
+    probes: Sequence[Move],
+) -> bool:
+    """True when the path can keep running after this crossing.
+
+    A crossing MUST NOT be the last thing before the end (#1480 owner: the
+    weave buried itself in the final percent and the ribbon ended in the
+    weave knot). The probe stamps the crossing tentatively, asks whether any
+    ordinary follow-up move fits after it, then restores the grid exactly
+    (journal undo). No rng draw is involved, so the seeded route of the
+    crossings-on walk stays deterministic.
+    """
+    grid_id = grid.stamp(move_samples, arc_len, half, lattice)
+    try:
+        arc_next = arc_len + move_samples[-1].arc_len
+        for follow in probes:
+            follow_samples, _ = sample_centerline(follow, next_state)
+            if _fits(grid, follow_samples, arc_next, half, lattice, copy_shift):
+                return True
+        return False
+    finally:
+        grid.undo(grid_id)
 
 
 def _fits(
@@ -342,6 +477,7 @@ def random_walk(spec: WalkSpec) -> WalkResult:
     """Run every try and return the winning path (possibly a partial path)."""
     _pitch, half, lattice = lattice_metrics(spec.strands)
     copy_shift = max_copy_shift(spec.copies_per_strand, spec.offset_mm)
+    probes = _continuation_probes(lattice)
     deadline = _cpu_time() + spec.cpu_budget_s
     best = WalkResult()
 
@@ -362,6 +498,11 @@ def random_walk(spec: WalkSpec) -> WalkResult:
         complete = False
         budget = False
         move_count = 0
+        # Crossing placement state for this try (#1480: the weave lands in
+        # the visible middle of the path, spaced, and capped).
+        head_arc = _crossing_head_arc(spec.strands)
+        last_crossing_arc = -CROSSING_SPACING_UNITS
+        crossings_committed = 0
 
         while move_count < MAX_MOVES_PER_TRY:
             check_cancel_sync(spec.cancel, endpoint="ribbon", stage="walk_move")
@@ -369,13 +510,29 @@ def random_walk(spec: WalkSpec) -> WalkResult:
                 budget = True
                 break
             fitted = False
-            for move in candidate_moves(rng, state, spec.strands, blocked, spec.crossings):
+            candidates = candidate_moves(
+                rng, state, spec.strands, blocked, spec.crossings)
+            if spec.crossings:
+                candidates = promote_crossing(
+                    candidates, arc_len, head_arc,
+                    last_crossing_arc, crossings_committed)
+            for move in candidates:
                 name = move_name(move)
                 if name == "end":
                     continue
                 move_samples, next_state = sample_centerline(move, state)
                 if not _fits(grid, move_samples, arc_len, half, lattice, copy_shift):
                     continue
+                if isinstance(move, (Twist, Pinch)):
+                    # Every crossing commit (promoted or weight-ranked) lives
+                    # in the placement window and keeps a continuation (#1480).
+                    if not _crossing_placeable(
+                            arc_len, head_arc, last_crossing_arc, crossings_committed):
+                        continue
+                    if not _crossing_continues(
+                            grid, move_samples, next_state, arc_len, half, lattice,
+                            copy_shift, probes):
+                        continue
                 grid_id = grid.stamp(move_samples, arc_len, half, lattice)
                 signature = move_signature(move, state)
                 committed.append(CommittedMove(
@@ -383,6 +540,11 @@ def random_walk(spec: WalkSpec) -> WalkResult:
                     arc_len=arc_len, grid_id=grid_id, signature=signature,
                 ))
                 samples.extend(move_samples)
+                if isinstance(move, (Twist, Pinch)):
+                    # A committed crossing resets the spacing and uses one of
+                    # the promoted slots (#1480: a few spread crossings).
+                    last_crossing_arc = arc_len
+                    crossings_committed += 1
                 arc_len += move_length_of(move)
                 state = next_state
                 move_count += 1
@@ -425,6 +587,14 @@ def random_walk(spec: WalkSpec) -> WalkResult:
             state = last.state
             arc_len = last.arc_len
             samples = _concat_samples(committed)
+            # Crossing placement state follows the path: recompute it from
+            # the surviving moves so an undone crossing frees its slot and
+            # its spacing again (deterministic, #1480).
+            crossings = [c for c in committed if isinstance(c.move, (Twist, Pinch))]
+            crossings_committed = len(crossings)
+            last_crossing_arc = (
+                crossings[-1].arc_len if crossings else -CROSSING_SPACING_UNITS
+            )
             backtracks += 1
 
         result = WalkResult(

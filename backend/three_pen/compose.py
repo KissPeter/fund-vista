@@ -47,7 +47,8 @@ COMPOSE_CONTEXT_TABLE = {
 
 
 def _context_table(pens: list[str] | None = None) -> dict[str, object]:
-    value = ",".join(pens) if pens else "blue,red,green"
+    chosen = [p for p in pens or [] if p]
+    value = ",".join(chosen) if chosen else "blue,red,green"
     return {
         "enabled": False,
         "position": "top-right",

@@ -8,7 +8,16 @@ import re
 import pytest
 
 from backend.ribbon.collision import collision_discs
-from backend.ribbon.config import CANVAS_UNITS, PITCH_MM, SWEEP_LANES, UNIT_MM
+from backend.ribbon.config import (
+    CANVAS_UNITS,
+    PITCH_MM,
+    PITCH_UNITS,
+    PINCH_MAX,
+    PINCH_MIN,
+    START_STAGGER_UNITS,
+    SWEEP_LANES,
+    UNIT_MM,
+)
 from backend.ribbon.geometry import (
     HEADINGS,
     Arc,
@@ -29,6 +38,7 @@ from backend.ribbon.geometry import (
     move_length,
     sample_centerline,
     strand_offset,
+    strand_offset_blend,
     strand_polylines,
 )
 from backend.ribbon.render import render_ribbon
@@ -58,27 +68,111 @@ def test_strand_offset_formula():
     assert strand_offset(0, 6, pitch, 1.0) == -2.5 * pitch
     assert strand_offset(5, 6, pitch, 1.0) == 2.5 * pitch
     assert strand_offset(3, 6, pitch, -1.0) == -strand_offset(3, 6, pitch, 1.0)
+    # The blend sibling is the plain offset at swap 0 (byte-identical
+    # crossings-off contract, #1480 D2) and the mirror at swap 1:
+    assert strand_offset_blend(2, 6, pitch, 1.0, 0.0) == strand_offset(2, 6, pitch, 1.0)
+    assert strand_offset_blend(2, 6, pitch, 1.0, 1.0) == strand_offset(3, 6, pitch, 1.0)
+    # Half blend puts the two middle strands on the centre line: their painted
+    # paths cross there, which is the visible X of the weave.
+    assert strand_offset_blend(2, 6, pitch, 1.0, 0.5) == 0.0
+    assert strand_offset_blend(3, 6, pitch, 1.0, 0.5) == 0.0
 
 
-def test_twist_flips_side_and_end_collapses():
-    state = MoveState(100, 100, 0, 1.0)
-    twist, final = sample_centerline(Twist(4.0), state)
+def test_strand_starts_are_staggered_along_the_path():
+    """#1480 C: strand k begins ``k * START_STAGGER_UNITS`` along the centre
+    line (never before the last two samples), so on a plain straight run the
+    starts form a staircase, not a bar on one coordinate."""
+    samples, _ = sample_centerline(Straight(240.0), MoveState(100.0, 100.0, 0))
     pitch = PITCH_MM / UNIT_MM
-    assert strand_offset(5, 6, pitch, twist[0].s) > 0
-    assert strand_offset(5, 6, pitch, twist[-1].s) < 0
-    assert final.s == -1.0
-    end, final_end = sample_centerline(End(1.5), state)
-    assert end[-1].s == 0.0 and final_end.s == 0.0
-    assert strand_offset(5, 6, pitch, 0.0) == 0.0
+    lines = strand_polylines(samples, 6, pitch, copies=1, offset_mm=0.0,
+                             stagger_units=START_STAGGER_UNITS)
+    starts = [tuple(float(v) for v in lines[k][0].split()[0].split(",")) for k in range(6)]
+    # The x step between successive starts equals the stagger; the y spread is
+    # the strand pitch: a diagonal staircase.
+    for k in range(1, 6):
+        assert starts[k][0] - starts[k - 1][0] == pytest.approx(START_STAGGER_UNITS, abs=1.0)
+        assert starts[k][1] - starts[k - 1][1] == pytest.approx(pitch, abs=1e-6)
+    # A short path keeps every strand at least two points (never a dot).
+    short, _ = sample_centerline(Straight(10.0), MoveState(100.0, 100.0, 0))
+    lines = strand_polylines(short, 6, pitch, copies=1, offset_mm=0.0)
+    for k in range(6):
+        assert len(lines[k][0].split()) >= 2
+    # stagger 0 restores the old shared normal line (the comb), so the
+    # pinned constant is what breaks it.
+    lines = strand_polylines(samples, 6, pitch, copies=1, offset_mm=0.0, stagger_units=0.0)
+    assert len({float(l.split(",")[0]) for l in
+                (line[0].split()[0] for line in lines)}) == 1
 
 
-def test_pinch_clamps_below_and_above():
-    assert clamp_pinch(0.01) == 0.20
-    assert clamp_pinch(0.99) == 0.45
-    assert clamp_pinch(0.33) == 0.33
-    samples, final = sample_centerline(Pinch(4.0, 0.9), MoveState(50, 50, 0))
-    assert min(sample.s for sample in samples) == 0.45
+def test_weave_target_is_the_pinned_mirror():
+    """#1480 owner reference (2026-12-01): ALL the strands cross at ONE point
+    and the order of the lines changes, so the weave MIRRORS the lane order
+    (k <-> K-1-k). The swap is an involution, so the order is always
+    recovered when the blend returns to 0."""
+    from backend.ribbon.geometry import weave_target
+
+    assert [weave_target(k, 6) for k in range(6)] == [5, 4, 3, 2, 1, 0]
+    assert [weave_target(k, 5) for k in range(5)] == [4, 3, 2, 1, 0]
+    for strands in (3, 5, 6, 10):
+        targets = [weave_target(k, strands) for k in range(strands)]
+        assert [targets[t] for t in targets] == list(range(strands))
+
+
+def test_twist_weaves_once_at_full_width_and_carries_the_order():
+    """#1480 D2: the Twist swaps the strand ORDER exactly once (blend 0 -> 1)
+    while the ribbon keeps full width; it never mirrors through a negative
+    scale. A single monotonic crossing reads as an X; the old triangular
+    0 -> 1 -> 0 ramp crossed the same pair twice and read as a staircase."""
+    state = MoveState(100, 100, 0, 1.0)
+    twist, final = sample_centerline(Twist(8.0), state)
+    assert all(sample.s == 1.0 for sample in twist)
     assert final.s == 1.0
+    # Monotonic ramp: one crossing at blend 0.5, order toggled at the end.
+    assert [round(sample.swap, 9) for sample in twist] == [0.0, 0.25, 0.5, 0.75, 1.0]
+    assert all(0.0 <= sample.swap <= 1.0 for sample in twist)
+    assert final.swap == 1.0
+    # A second twist toggles back, so the ribbon can cross again.
+    twist2, final2 = sample_centerline(Twist(8.0), final)
+    assert [round(sample.swap, 9) for sample in twist2] == [1.0, 0.75, 0.5, 0.25, 0.0]
+    assert final2.swap == 0.0
+
+
+def test_end_keeps_the_ribbon_at_full_width():
+    """#1480 D4: End terminates the path at full width; the collapse to zero
+    (the ladder/rung artifact) is removed from the contract."""
+    state = MoveState(100, 100, 0, 1.0)
+    pitch = PITCH_MM / UNIT_MM
+    end, final_end = sample_centerline(End(1.5), state)
+    assert all(sample.s == 1.0 for sample in end)
+    assert final_end.s == 1.0
+    assert strand_offset(5, 6, pitch, end[-1].s) == 2.5 * pitch
+
+
+def test_pinch_clamps_to_the_no_touch_band():
+    """#1480 D4 refined: the floor plus the long ramp keep the PERPENDICULAR
+    gap of adjacent drawn lines above the nib, not just the static gap."""
+    assert PINCH_MIN == 0.70 and PINCH_MAX == 0.80
+    assert clamp_pinch(0.01) == PINCH_MIN
+    assert clamp_pinch(0.99) == PINCH_MAX
+    assert clamp_pinch(0.75) == 0.75
+    # Static no-touch rule at the floor (16.0 * 0.70 = 11.2 units) against
+    # twice the 1.0 mm nib (3.333 units), and the ramp geometry: even for 10
+    # strands (outermost lane shift 72*(1-0.70) = 21.6 units) over the pinned
+    # 10-15 unit ramp the perpendicular gap stays 11.2 / sqrt(1 + 2.16^2).
+    assert PITCH_UNITS * PINCH_MIN > 2.0 * (1.0 / UNIT_MM)
+    assert PITCH_UNITS * PINCH_MIN / math.sqrt(1.0 + (21.6 / 10.0) ** 2) > 1.0 / UNIT_MM
+    samples, final = sample_centerline(Pinch(36.0, 0.9), MoveState(50, 50, 0))
+    assert min(sample.s for sample in samples) == PINCH_MAX
+    assert all(sample.s >= PINCH_MIN - 1e-12 for sample in samples)
+    assert final.s == 1.0
+
+
+def test_a_pinch_spans_more_than_one_sample_at_its_floor():
+    """#1480 D4: at the shortest pinned length the narrow plateau MUST cover
+    many samples, or the pinch renders as a needle-thin dot."""
+    samples, _ = sample_centerline(Pinch(30.0, 0.1), MoveState(350.0, 500.0, 0))
+    floor = [sample for sample in samples if sample.s <= PINCH_MIN + 1e-9]
+    assert len(floor) >= 4
 
 
 def test_samples_are_at_most_two_units_apart():

@@ -19,8 +19,46 @@ PITCH_UNITS = PITCH_MM / UNIT_MM
 BACKTRACKS = 60
 MAX_TRIES = 12
 CPU_BUDGET_S = 20.0
-PINCH_MIN = 0.20
-PINCH_MAX = 0.45
+#: Narrowest width scale a ``Pinch`` may reach (pen-pixel-shop #1480 D4,
+#: refined 2026-11-30 after measuring the shipped ramp). At scale ``s`` the
+#: static gap between neighbouring strands is ``PITCH_UNITS * s`` against a
+#: ``pen_tip_mm / UNIT_MM`` (3.333) stroke, but the RAMP IN moves every lane
+#: toward the centre by up to ``half_ribbon * (1 - s)`` user units, and when
+#: that happens over a short distance the drawn lines tilt: the PERPENDICULAR
+#: gap between adjacent lines is ``PITCH_UNITS * s / sqrt(1 + v^2)`` where
+#: ``v`` is the lane shift per unit of path. With this floor (static gap
+#: 11.2), the largest pinned strand count (10: outermost lane shift 21.6)
+#: and the pinned 30-45 unit pinch length (the ramp is a third = 10-15 units,
+#: v <= 2.16), the closest approach stays >= 4.7 units - comfortably above
+#: the 3.333-unit stroke, so strands NEVER touch outside the deliberate
+#: weave crossings. (0.55, the first post-collapse floor, left adjacent
+#: lines 1.9 units apart at 10 strands during the ramp: rejected.)
+PINCH_MIN = 0.70
+#: Shallowest pinch scale is capped here. The clamp interval MUST stay valid
+#: (``PINCH_MIN <= PINCH_MAX``); the ribbon still visibly narrows
+#: (gap 11.2 units against 16.0 at full width) over a long smooth neck.
+PINCH_MAX = 0.80
+#: Strand entry stagger along the centre line, in user units per strand index
+#: (pen-pixel-shop #1480, owner decision 2026-11-30): the six strand starts
+#: MUST read as six SEPARATE parallel line ends spread in both x and y (like
+#: the ribbon's end), never as one bar/comb on the line perpendicular to the
+#: travel. Strand ``k`` therefore starts ``k * START_STAGGER_UNITS`` further
+#: along the shared centre line. The per-strand amount is FIXED, so the total
+#: start spread grows with the strand count (6 strands: 200 units, 10: 360);
+#: 40 units is 2.5 lattice pitches, enough to break the common line without
+#: turning the start into a long ladder. It is pure geometry: the collision
+#: grid and the laid ink are unchanged, only where each drawn line begins.
+START_STAGGER_UNITS = 40.0
+
+#: Which lane each strand blends toward inside a weave ``swap`` (pen-pixel-
+#: shop #1480). ``"mirror"``: the plain order fully reverses (k <-> K-1-k),
+#: so ALL the strands cross each other in one region and the ribbon's order
+#: is reversed afterwards. This is the owner's reference look (2026-12-01):
+#: the lines converge at ONE point and the order changes. ``"pair"``:
+#: neighbouring lanes trade (0<->1, 2<->3, 4<->5), which shows three
+#: isolated two-strand X's instead. The pin lives in config so the cache
+#: key follows it.
+WEAVE_SWAP = "mirror"
 
 #: Curve radius multipliers of the lattice spacing (F-011 wider curves). The
 #: first entry of each pair is the original pinned radius, the second the wide
@@ -43,10 +81,21 @@ STRAIGHT_MAX_UNITS = 18.0
 R_EDGE_FACTOR = 0.4
 RECENCY_FACTOR = 1.4
 
-#: Pinned STABILO Pen 68 colours (yellow, red, blue, green, brown, black).
-STABILIO_HEX = ("#f4d03f", "#e74c3c", "#3498db", "#2ecc71", "#8e5a2b", "#1a1a1a")
+#: Pinned STABILO Pen 68 colours (yellow, red, blue, green, brown, violet).
+#: The back strand is violet, not black (pen-pixel-shop #1480 D3, owner
+#: decision 2026-11-30): the buyer's last strand MUST read as a colour.
+STABILIO_HEX = ("#f4d03f", "#e74c3c", "#3498db", "#2ecc71", "#8e5a2b", "#9b59b6")
 #: Pinned Rainbow colours (red, orange, yellow, green, cyan, blue, violet).
 RAINBOW_HEX = ("#e74c3c", "#f39c12", "#f1c40f", "#2ecc71", "#1abc9c", "#3498db", "#9b59b6")
+#: Colour NAMES aligned index-for-index with the pinned hex arrays
+#: (pen-pixel-shop #1480, owner decision 2026-11-30). The ribbon render names
+#: each strand group ``<1-based index>-<name>`` so the buyer can print one
+#: line at a time and the fulfillment mapper can recover the strand index
+#: from the id. Adding or renaming a colour MUST update both the hex array
+#: and the name array, and the group-id pattern in
+#: ``backend/penplot/svg_vector.py`` (a test pins the sync).
+STABILIO_NAMES = ("yellow", "red", "blue", "green", "brown", "violet")
+RAINBOW_NAMES = ("red", "orange", "yellow", "green", "cyan", "blue", "violet")
 
 
 class RibbonSettings(BaseSettings):

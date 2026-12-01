@@ -8,7 +8,7 @@ import pytest
 
 from backend.penplot import router as penplot_router
 from backend.penplot.config import Settings
-from backend.ribbon.config import STABILIO_HEX
+from backend.ribbon.config import STABILIO_HEX, STABILIO_NAMES
 from backend.ribbon.render import render_ribbon
 from backend.ribbon.schemas import RenderRequest
 
@@ -61,12 +61,39 @@ def test_the_crossings_gate_is_passed_into_the_walk(monkeypatch):
     assert [spec.crossings for spec in seen] == [False, True]
 
 
-def test_draw_order_is_descending_and_palette_colours_are_pinned():
+def test_draw_order_is_descending_and_group_ids_carry_index_and_colour():
+    """#1480 (owner 2026-11-30): one group per strand, id
+    ``<1-based index>-<colour name>``, drawn K-1 -> 0 so strand 1 is on top."""
     svg, _counts, _warnings = render_ribbon(RenderRequest(seed=13))
-    ids = [int(value) for value in re.findall(r'<g id="ribbon-(\d+)"', svg)]
-    assert ids == list(range(5, -1, -1))
-    for color in STABILIO_HEX:
-        assert f'stroke="{color}"' in svg
+    groups = re.findall(r'<g id="(\d+)-([a-z][a-z0-9-]*)"[^>]*stroke="(#[0-9a-f]{6})"', svg)
+    assert [int(index) for index, _name, _hex in groups] == [6, 5, 4, 3, 2, 1]
+    assert [name for _index, name, _hex in groups] == list(reversed(STABILIO_NAMES))
+    assert [hex_value for _index, _name, hex_value in groups] == list(reversed(STABILIO_HEX))
+
+
+def test_each_strand_group_is_unique_and_carries_both_copies():
+    """#1480: one printable line per group; the copies of a strand stay inside
+    its group, and the ids are unique."""
+    svg, _counts, _warnings = render_ribbon(RenderRequest(seed=20261128, tries=1))
+    ids = re.findall(r'<g id="([^"]+)"', svg)
+    assert len(ids) == 6 and len(set(ids)) == 6
+    bodies = re.findall(r'<g id="[^"]+"[^>]*>(.*?)</g>', svg, re.S)
+    assert [body.count("<polyline") for body in bodies] == [2, 2, 2, 2, 2, 2]
+
+
+def test_group_ids_pass_the_vector_layer_pattern():
+    """The convert layer split MUST preserve exactly the ids the render emits
+    (#1480): the pinned pattern in ``svg_vector`` is checked against every
+    palette's names, so palette and pattern cannot drift apart."""
+    from backend.penplot.svg_vector import RIBBON_LAYER_GROUP_RE
+    from backend.ribbon.palette import names_for
+
+    for palette, strand_counts in (("stabilo", (6,)), ("rainbow", (3, 6, 10)),
+                                   ("seed", (3, 6, 10))):
+        for strands in strand_counts:
+            for k, name in enumerate(names_for(palette, strands, 20261128)):
+                gid = f"{k + 1}-{name}"
+                assert RIBBON_LAYER_GROUP_RE.fullmatch(gid), (palette, gid)
 
 
 def test_numbers_use_fixed_precision_and_plain_coordinates():

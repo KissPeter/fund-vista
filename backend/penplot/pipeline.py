@@ -412,7 +412,8 @@ def run_convert(
     )
     #: Tagged geometry kept out of the main group: group id -> polylines.
     #: Runway split: one ``runway-ink`` group; layer split: one per renderer
-    #: layer group (``traffic-*`` or ``ribbon-*``), in document order.
+    #: layer group (``traffic-*`` and the ribbon colour groups
+    #: ``<index>-<colour>``), in document order.
     grp_px: dict[str, list] = {}
     extra_px: list = []   # OCR text + detected circles (drawing mode), working px
     drawing_mode = (not is_vector) and drawing.is_drawing_mode(params)
