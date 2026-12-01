@@ -51,15 +51,14 @@ PINCH_MAX = 0.80
 START_STAGGER_UNITS = 40.0
 
 #: Which lane each strand blends toward inside a weave ``swap`` (pen-pixel-
-#: shop #1480 refinement, owner: the crossing MUST read as a two-strand X,
-#: not a bundle of all six). ``"pair"``: neighbouring lanes trade (0<->1,
-#: 2<->3, 4<->5), so a weave shows isolated, readable X's (a braid) and the
-#: strand order is recovered at the move's end; an odd strand count leaves
-#: the last strand in place. ``"mirror"``: the plain order fully reverses
-#: (k <-> K-1-k) - every strand crosses every other one in the same short
-#: region, which renders as a knot (rejected by the owner's 2026-11-30
-#: inspection). The pin lives in config so the cache key follows it.
-WEAVE_SWAP = "pair"
+#: shop #1480). ``"mirror"``: the plain order fully reverses (k <-> K-1-k),
+#: so ALL the strands cross each other in one region and the ribbon's order
+#: is reversed afterwards. This is the owner's reference look (2026-12-01):
+#: the lines converge at ONE point and the order changes. ``"pair"``:
+#: neighbouring lanes trade (0<->1, 2<->3, 4<->5), which shows three
+#: isolated two-strand X's instead. The pin lives in config so the cache
+#: key follows it.
+WEAVE_SWAP = "mirror"
 
 #: Curve radius multipliers of the lattice spacing (F-011 wider curves). The
 #: first entry of each pair is the original pinned radius, the second the wide

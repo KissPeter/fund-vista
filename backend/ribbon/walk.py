@@ -309,15 +309,18 @@ def candidate_moves(
     if crossings and rng.random() < CROSSING_CHANCE:
         # A weave MUST be resolved over many samples or it reads as a kinked
         # knot, not an X (pen-pixel-shop #1480 owner refinement 2026-11-30):
-        # at the 2.0-unit sampling step, 24-40 units give 13-21 samples across
-        # the 0 -> 1 -> 0 swap ramp, so each strand glides to its traded lane
-        # and the crossing is readable at print size. A pinch MUST ramp its
+        # at the 2.0-unit sampling step the twist gives 30-45 samples across
+        # the 0 -> 1 swap ramp, so each strand glides to its traded lane and
+        # the crossing is readable at print size. The mirror swap moves the
+        # OUTERMOST strand a full 80 units laterally, so the twist is long
+        # enough for that travel to read as a graceful convergence instead of
+        # a hard corner (owner reference, 2026-12-01). A pinch MUST ramp its
         # width smoothly: 30-45 units put the ramp (a third of the move) at
         # 10-15 units, which keeps the perpendicular gap of adjacent drawn
         # lines above the nib even for 10 strands (see PINCH_MIN), and its
         # floor plateau on 5-8 samples (#1480 D4: the old 3-5 unit pinch hit
         # the floor on ONE sample and drew a needle dot).
-        twist = Twist(round(rng.uniform(24.0, 40.0), 3))
+        twist = Twist(round(rng.uniform(60.0, 90.0), 3))
         pinch = Pinch(round(rng.uniform(30.0, 45.0), 3), round(rng.uniform(0.55, 0.85), 3))
         # Both carry the same weight, so the emission order decides. The
         # middle-window placement gate (``promote_crossing``) puts the twist
@@ -327,6 +330,15 @@ def candidate_moves(
         else:
             raw += [(order, "pinch", pinch), (order + 1, "twist", twist)]
         order += 2
+    elif crossings:
+        # The weave is offered at EVERY state when crossings are on, so a
+        # crossing is always a candidate the placement gate can promote in the
+        # visible region (owner: the crossings MUST take effect). The draws
+        # above are kept so the seeded route does not shift. The twist is
+        # long enough to read as a graceful convergence; see the branch above
+        # for the pinned lengths.
+        raw.append((order, "twist", Twist(round(rng.uniform(60.0, 90.0), 3))))
+        order += 1
     raw.append((order, "end", End(1.5)))
     table = WEIGHTS if crossings else WEIGHTS_NO_CROSSINGS
     ordered = sorted(raw, key=lambda item: (-table[item[1]], item[0]))

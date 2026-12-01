@@ -215,20 +215,25 @@ def test_crossings_on_offers_both_narrowing_moves():
         names = {walk_module.move_name(move) for move in offered}
         twist_states += "twist" in names
         pinch_states += "pinch" in names
-    # ``CROSSING_CHANCE`` samples them, so they must be common but not certain.
-    assert 10 < twist_states < 80 and 10 < pinch_states < 80, (twist_states, pinch_states)
+    # The weave is offered at EVERY state when crossings are on (owner: the
+    # crossings MUST take effect), so the placement gate can always promote
+    # it in the visible region. The pinch stays a sampled variant.
+    assert twist_states == 80, twist_states
+    assert 10 < pinch_states < 80, (twist_states, pinch_states)
     kinds = set()
     for draw in range(80):
         moves = walk_module.candidate_moves(
             random.Random(draw), MoveState(300.0, 400.0, 0), 6, set(), True)
         kinds |= {type(move) for move in moves}
         for move in moves:
-            # #1480 refinement: at the 2.0-unit sampling step the twist spans
-            # 24-40 units (13-21 samples) so the swap reads as an X, not a
-            # kink; the pinch spans 30-45 units so its ramp keeps the
-            # perpendicular gap of adjacent lines above the nib.
+            # #1480 owner reference (2026-12-01): the mirror weave moves the
+            # OUTERMOST strand a full 80 units laterally, so the twist spans
+            # 60-90 units (30-45 samples) for that travel to read as a
+            # graceful convergence at one point; the pinch spans 30-45 units
+            # so its ramp keeps the perpendicular gap of adjacent lines above
+            # the nib.
             if isinstance(move, Twist):
-                assert 24.0 <= move.length <= 40.0, move.length
+                assert 60.0 <= move.length <= 90.0, move.length
             if isinstance(move, Pinch):
                 assert 30.0 <= move.length <= 45.0, move.length
     assert Twist in kinds and Pinch in kinds
@@ -291,10 +296,11 @@ def test_a_committed_twist_weaves_at_full_width_and_restores_the_order():
         (b.swap - a.swap) * direction >= -1e-9
         for a, b in zip(twist.samples, twist.samples[1:])
     )
-    # At full blend strand 0 rides its PAIR partner's plain offset (the
-    # braid swap, #1480 refinement: two strands cross, not all six), at zero
-    # blend it rides its own (the pinned, byte-identical default).
-    assert strand_offset_blend(0, 6, pitch, 1.0, 1.0) == strand_offset(1, 6, pitch, 1.0)
+    # At full blend strand 0 rides its MIRROR partner's plain offset (the
+    # mirror swap, #1480 owner reference 2026-12-01: ALL the strands cross
+    # at ONE point and the order of the lines changes), at zero blend it
+    # rides its own (the pinned, byte-identical default).
+    assert strand_offset_blend(0, 6, pitch, 1.0, 1.0) == strand_offset(5, 6, pitch, 1.0)
     assert strand_offset_blend(0, 6, pitch, 1.0, 0.0) == strand_offset(0, 6, pitch, 1.0)
     pinches = [c for c in result.moves if walk_module.move_name(c.move) == "pinch"]
     for pinch in pinches:
@@ -311,14 +317,16 @@ def test_a_committed_twist_weaves_at_full_width_and_restores_the_order():
 def test_committed_weaves_land_in_the_visible_middle_not_the_tail():
     """#1480 (owner): with crossings on the walk MUST commit at least one
     twist past the staggered strand heads and outside the last tenth of the
-    path, for every seed - the X is a feature of the ribbon, not of its end."""
+    path, for every seed - the crossing is a feature of the ribbon, not of its
+    end. The shipped default tries are used, because the rule is about the
+    ribbon the buyer gets."""
     from backend.ribbon import walk as walk_module
     from backend.ribbon.walk import CROSSING_SPACING_UNITS, _crossing_head_arc
 
     head_arc = _crossing_head_arc(6)
     assert head_arc == 5 * START_STAGGER_UNITS + 2.0 * PITCH_UNITS
     for seed in (20261128, 777, 2702369556, 1500, 7, 99):
-        result = random_walk(WalkSpec(seed=seed, strands=6, tries=2, crossings=True))
+        result = random_walk(WalkSpec(seed=seed, strands=6, tries=6, crossings=True))
         total = result.arc_length
         twist_arcs = [c.arc_len for c in result.moves
                       if walk_module.move_name(c.move) == "twist"]

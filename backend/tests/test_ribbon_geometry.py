@@ -104,15 +104,15 @@ def test_strand_starts_are_staggered_along_the_path():
                 (line[0].split()[0] for line in lines)}) == 1
 
 
-def test_weave_target_is_the_pinned_pair_braid():
-    """#1480 refinement: the weave trades NEIGHBOURING lanes (a braid), so a
-    crossing is two strands over a readable length, never a bundle of all
-    six. The swap is an involution, so the strand order is always recovered
-    when the blend returns to 0."""
+def test_weave_target_is_the_pinned_mirror():
+    """#1480 owner reference (2026-12-01): ALL the strands cross at ONE point
+    and the order of the lines changes, so the weave MIRRORS the lane order
+    (k <-> K-1-k). The swap is an involution, so the order is always
+    recovered when the blend returns to 0."""
     from backend.ribbon.geometry import weave_target
 
-    assert [weave_target(k, 6) for k in range(6)] == [1, 0, 3, 2, 5, 4]
-    assert [weave_target(k, 5) for k in range(5)] == [1, 0, 3, 2, 4]
+    assert [weave_target(k, 6) for k in range(6)] == [5, 4, 3, 2, 1, 0]
+    assert [weave_target(k, 5) for k in range(5)] == [4, 3, 2, 1, 0]
     for strands in (3, 5, 6, 10):
         targets = [weave_target(k, strands) for k in range(strands)]
         assert [targets[t] for t in targets] == list(range(strands))
