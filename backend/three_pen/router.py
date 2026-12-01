@@ -103,7 +103,7 @@ async def create_design(body: ThreePenDesignRequest, request: Request) -> ThreeP
 
         geometry, layer_inks, preview_svg, plot_svg = await asyncio.to_thread(render_svgs, body)
         sheet_svg = await asyncio.to_thread(
-            compose_preview_sheet, preview_svg, pen=body.pen, max_svg_bytes=settings.max_upload_bytes,
+            compose_preview_sheet, preview_svg, pen=body.pen, pens=[body.pen, body.secondary_pen, body.third_pen], max_svg_bytes=settings.max_upload_bytes,
         )
         token = hashlib.sha256(sheet_svg.encode("utf-8")).hexdigest()[:40]
         await three_pen_store.put_sheet(token, sheet_svg)
