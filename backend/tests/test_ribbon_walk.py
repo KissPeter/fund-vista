@@ -279,10 +279,18 @@ def test_a_committed_twist_weaves_at_full_width_and_restores_the_order():
     # Full width across the whole weave, and no sample leaves the blend range.
     assert all(sample.s == pytest.approx(1.0) for sample in twist.samples)
     assert all(0.0 <= sample.swap <= 1.0 for sample in twist.samples)
-    # The order leaves and returns: blend 0 at both ends (the crossings-off
-    # plain order), a real crossing (blend >= 0.5) in between.
-    assert twist.samples[0].swap == 0.0 and twist.samples[-1].swap == 0.0
-    assert max(sample.swap for sample in twist.samples) >= 0.5
+    # ONE crossing per twist: the blend ramps monotonically from the incoming
+    # order to the toggled order. The old triangular 0 -> 1 -> 0 ramp crossed
+    # the same pair twice inside one move and drew a staircase, not an X.
+    assert twist.samples[0].swap != twist.samples[-1].swap
+    assert twist.samples[-1].swap == pytest.approx(1.0 - twist.samples[0].swap)
+    assert any(0.4 <= sample.swap <= 0.6 for sample in twist.samples)
+    # The crossing is a single pass: the blend never changes direction.
+    direction = 1 if twist.samples[-1].swap > twist.samples[0].swap else -1
+    assert all(
+        (b.swap - a.swap) * direction >= -1e-9
+        for a, b in zip(twist.samples, twist.samples[1:])
+    )
     # At full blend strand 0 rides its PAIR partner's plain offset (the
     # braid swap, #1480 refinement: two strands cross, not all six), at zero
     # blend it rides its own (the pinned, byte-identical default).
@@ -291,8 +299,8 @@ def test_a_committed_twist_weaves_at_full_width_and_restores_the_order():
     pinches = [c for c in result.moves if walk_module.move_name(c.move) == "pinch"]
     for pinch in pinches:
         # Any committed pinch narrows within the no-touch band (#1480 D4) and
-        # opens again without swapping the sides.
-        assert pinch.samples[0].swap == 0.0
+        # opens again without CHANGING the carried strand order.
+        assert all(sample.swap == pinch.samples[0].swap for sample in pinch.samples)
         assert all(PINCH_MIN - 1e-12 <= sample.s <= 1.0 + 1e-12
                    for sample in pinch.samples)
         assert abs(pinch.samples[-1].s) == pytest.approx(1.0, abs=1e-6)

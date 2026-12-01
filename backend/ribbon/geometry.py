@@ -52,12 +52,20 @@ DIAGONAL_BEND = math.pi / 4.0
 
 @dataclass(frozen=True)
 class MoveState:
-    """Start of a move: position, 45-degree step heading and width scale."""
+    """Start of a move: position, heading, width scale and weave order.
+
+    ``swap`` is the strand-order state carried along the walk: 0.0 is the
+    plain order, 1.0 the lanes traded by a weave. A ``Twist`` toggles it once
+    over its own segment, so the crossing is a SINGLE X rather than the
+    double crossing of the old triangular ramp. Every later move inherits the
+    state, so the ribbon continues in the exchanged lanes.
+    """
 
     x: float
     y: float
     heading: int
     s: float = 1.0
+    swap: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -267,26 +275,28 @@ def _point_for(
         px, py, dx, dy = _curve_local(radius, total, move.turn, t)
         rx, ry = _rotate_local(px, py, state.heading)
         tx, ty = _rotate_local(dx, dy, state.heading)
-        return state.x + rx, state.y + ry, tx, ty, state.s, 0.0
+        return state.x + rx, state.y + ry, tx, ty, state.s, state.swap
     if isinstance(move, Diagonal):
         px, py, dx, dy = _diagonal_local(move, distance)
         rx, ry = _rotate_local(px, py, state.heading)
         tx, ty = _rotate_local(dx, dy, state.heading)
-        return state.x + rx, state.y + ry, tx, ty, state.s, 0.0
+        return state.x + rx, state.y + ry, tx, ty, state.s, state.swap
     dx, dy = HEADINGS[state.heading % 8]
     x, y = state.x + dx * distance, state.y + dy * distance
     fraction = distance / move.length if move.length else 0.0
     swap = 0.0
     if isinstance(move, Twist):
         # The weave (pen-pixel-shop #1480 D2): the ribbon MUST keep its full
-        # width (``s`` stays 1.0) while the strand ORDER crosses over and back.
-        # The blend ramps 0 -> 1 -> 0 over the move, so every strand pair
-        # swaps sides twice, draws a visible X at half blend, and the order is
-        # restored at the move's end. The old negative-``s`` mirror is gone:
-        # it collapsed the ribbon into one overlapping bundle that never
-        # opened again.
+        # width (``s`` stays 1.0) while the strand ORDER swaps over its own
+        # segment. The ramp is MONOTONIC, from the incoming order to the
+        # toggled order, so a twist draws ONE clean X. The old triangular
+        # ramp (0 -> 1 -> 0) crossed the same pair twice inside one move and
+        # read as a Z-shaped staircase, not a crossing. The order stays
+        # toggled afterwards (carried by ``MoveState.swap``), which is the
+        # physical behaviour of a twist: the strand colours continue in the
+        # exchanged lanes.
         s = 1.0
-        swap = 1.0 - abs(1.0 - 2.0 * fraction)
+        swap = state.swap + (1.0 - 2.0 * state.swap) * fraction
     elif isinstance(move, Pinch):
         target = clamp_pinch(move.target)
         if fraction <= 1.0 / 3.0:
@@ -318,11 +328,12 @@ def end_state(move: Move, state: MoveState) -> MoveState:
     """State at the end of a committed move.
 
     ``Twist`` and ``End`` MUST both leave the ribbon at full width: the weave
-    restores the strand order inside its own segment (#1480 D2) and the end
-    simply terminates the path (#1480 D4).
+    toggles the strand order once over its segment (#1480 D2) and the end
+    simply terminates the path (#1480 D4). The toggled order is carried in
+    the state, so the rest of the ribbon continues in the exchanged lanes.
     """
     length = move_length(move)
-    x, y, _dx, _dy, s, _swap = _point_for(move, state, length)
+    x, y, _dx, _dy, s, swap = _point_for(move, state, length)
     heading = state.heading
     if isinstance(move, Arc):
         heading = (state.heading + move.turn * 2) % 8
@@ -332,7 +343,7 @@ def end_state(move: Move, state: MoveState) -> MoveState:
         heading = state.heading % 8
     elif isinstance(move, Pinch):
         s = 1.0
-    return MoveState(round(x, 6), round(y, 6), heading, s)
+    return MoveState(round(x, 6), round(y, 6), heading, s, swap)
 
 
 def sample_centerline(

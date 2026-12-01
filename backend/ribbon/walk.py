@@ -211,7 +211,7 @@ def move_signature(move: Move, state: MoveState) -> str:
     """State-qualified signature used to avoid retrying an undone move."""
     name = move_name(move)
     parts: list[str] = [name, f"{state.x:.3f}", f"{state.y:.3f}", str(state.heading),
-                        f"{state.s:.3f}"]
+                        f"{state.s:.3f}", f"{state.swap:.3f}"]
     if isinstance(move, (Straight, Twist, Pinch)):
         parts.append(f"{move.length:.3f}")
     if isinstance(move, (Arc, UTurn)):

@@ -118,17 +118,23 @@ def test_weave_target_is_the_pinned_pair_braid():
         assert [targets[t] for t in targets] == list(range(strands))
 
 
-def test_twist_weaves_at_full_width_and_restores_the_order():
-    """#1480 D2: the Twist swaps the strand ORDER (blend 0 -> 1 -> 0) while the
-    ribbon keeps full width; it never mirrors through a negative scale."""
+def test_twist_weaves_once_at_full_width_and_carries_the_order():
+    """#1480 D2: the Twist swaps the strand ORDER exactly once (blend 0 -> 1)
+    while the ribbon keeps full width; it never mirrors through a negative
+    scale. A single monotonic crossing reads as an X; the old triangular
+    0 -> 1 -> 0 ramp crossed the same pair twice and read as a staircase."""
     state = MoveState(100, 100, 0, 1.0)
     twist, final = sample_centerline(Twist(8.0), state)
     assert all(sample.s == 1.0 for sample in twist)
     assert final.s == 1.0
-    # The blend profile at the 2.0-unit sampling step, exact for this length.
-    assert [round(sample.swap, 9) for sample in twist] == [0.0, 0.5, 1.0, 0.5, 0.0]
-    # Every sample stays in [0, 1]: the order leaves and returns, no residue.
+    # Monotonic ramp: one crossing at blend 0.5, order toggled at the end.
+    assert [round(sample.swap, 9) for sample in twist] == [0.0, 0.25, 0.5, 0.75, 1.0]
     assert all(0.0 <= sample.swap <= 1.0 for sample in twist)
+    assert final.swap == 1.0
+    # A second twist toggles back, so the ribbon can cross again.
+    twist2, final2 = sample_centerline(Twist(8.0), final)
+    assert [round(sample.swap, 9) for sample in twist2] == [1.0, 0.75, 0.5, 0.25, 0.0]
+    assert final2.swap == 0.0
 
 
 def test_end_keeps_the_ribbon_at_full_width():
