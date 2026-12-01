@@ -70,6 +70,14 @@ class PageParams(BaseModel):
         default=2.0, ge=0.0, le=20.0,
         description="Corner radius of the page frame; 0 is sharp.",
     )
+    auto_orient: bool = Field(
+        default=False,
+        description=(
+            "On a landscape page, emit a portrait sheet instead when the traced "
+            "content is more than 1.2x taller than wide (same margin, scaled to "
+            "fit). Wide content stays landscape."
+        ),
+    )
 
 
 LabelAlign = Literal["left", "center", "right", "fill"]

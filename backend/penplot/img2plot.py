@@ -113,6 +113,8 @@ def build_params(a: argparse.Namespace):
             data["page"][key] = getattr(a, flag)
     if a.frame:
         data["page"]["frame"] = True
+    if a.auto_orient:
+        data["page"]["auto_orient"] = True
     if a.label is not None:
         data["label"] = {"enabled": True, "text": a.label,
                          **({"font": a.label_font} if a.label_font else {})}
@@ -218,6 +220,8 @@ def make_parser() -> argparse.ArgumentParser:
                     help="wipe recognised text (titles, labels) instead of re-drawing it")
     ap.add_argument("--frame", action="store_true",
                     help="draw the project's own page frame (see --frame-radius-mm)")
+    ap.add_argument("--auto-orient", action="store_true",
+                    help="landscape page flips to portrait when the traced content is >1.2x taller than wide")
     ap.add_argument("--keep-frame", action="store_true",
                     help="keep the drawing's own border (default: detect and remove it)")
     return ap
