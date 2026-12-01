@@ -37,9 +37,9 @@ COMPOSE_LAYOUT = {
         "placement": "inside",
     },
 }
-COMPOSE_LINES = ["THREE-PEN PATTERN"]
+COMPOSE_LINES = []
 COMPOSE_CONTEXT_TABLE = {
-    "enabled": True,
+    "enabled": False,
     "position": "top-right",
     "rows": [{"label": "Pens", "value": "blue,red,green"}],
     "pads": {"left": 10.0, "right": 10.0, "top": 10.0, "bottom": 10.0},
