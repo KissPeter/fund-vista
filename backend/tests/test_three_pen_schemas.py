@@ -78,3 +78,16 @@ def test_seed_must_be_a_literal_uint32():
 
 def test_marks_must_stay_true():
     _rejects(marks=False)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"pen": "blue", "third_pen": "blue"},
+        {"pen": "blue", "secondary_pen": "red", "third_pen": "red"},
+        {"pen": "blue", "secondary_pen": "green"},
+    ],
+)
+def test_duplicate_layer_pens_are_rejected_as_validation_errors(overrides):
+    with pytest.raises(ValueError):
+        ThreePenDesignRequest(**overrides)

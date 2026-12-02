@@ -64,6 +64,13 @@ class ThreePenDesignRequest(BaseModel):
             raise ValueError("unsupported pen")
         return value
 
+    @model_validator(mode="after")
+    def _pens_distinct(self) -> ThreePenDesignRequest:
+        from backend.three_pen.render import map_layer_inks
+
+        map_layer_inks(self.pen, self.secondary_pen, self.third_pen)
+        return self
+
 
 class DesignToken(BaseModel):
     model_config = ConfigDict(extra="forbid")
