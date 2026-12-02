@@ -37,17 +37,28 @@ COMPOSE_LAYOUT = {
         "placement": "inside",
     },
 }
-COMPOSE_LINES = ["THREE-PEN PATTERN"]
+COMPOSE_LINES = []
 COMPOSE_CONTEXT_TABLE = {
-    "enabled": True,
+    "enabled": False,
     "position": "top-right",
     "rows": [{"label": "Pens", "value": "blue,red,green"}],
     "pads": {"left": 10.0, "right": 10.0, "top": 10.0, "bottom": 10.0},
 }
 
 
+def _context_table(pens: list[str] | None = None) -> dict[str, object]:
+    chosen = [p for p in pens or [] if p]
+    value = ",".join(chosen) if chosen else "blue,red,green"
+    return {
+        "enabled": False,
+        "position": "top-right",
+        "rows": [{"label": "Pens", "value": value}],
+        "pads": {"left": 10.0, "right": 10.0, "top": 10.0, "bottom": 10.0},
+    }
+
+
 def canonical_compose_body(
-    svg: str, *, artwork: Literal["image", "inline"], ink_hex: str
+    svg: str, *, artwork: Literal["image", "inline"], ink_hex: str, pens: list[str] | None = None
 ) -> ComposeSheetRequest:
     """The one canonical compose request; only svg, artwork and ink vary."""
     return ComposeSheetRequest(
@@ -55,21 +66,21 @@ def canonical_compose_body(
         ink_hex=ink_hex,
         layout=COMPOSE_LAYOUT,
         lines=COMPOSE_LINES,
-        context_table=COMPOSE_CONTEXT_TABLE,
+        context_table=_context_table(pens),
         artwork=artwork,
         preview="svg",
         store=False,
     )
 
 
-def canonical_compose_payload(svg: str) -> dict[str, object]:
+def canonical_compose_payload(svg: str, *, pens: list[str] | None = None) -> dict[str, object]:
     """Canonical wire body minus artwork and ink, ready for the sidecar.
 
     `svg` is the committed artwork for that path: the preview body carries the
     preview SVG, while the sidecar carries the committed plot SVG so the shop
     can compose the order with no local layout spec.
     """
-    body = canonical_compose_body(svg, artwork="image", ink_hex=ORDER_INK_HEX)
+    body = canonical_compose_body(svg, artwork="image", ink_hex=ORDER_INK_HEX, pens=pens)
     payload = body.model_dump(mode="json")
     payload.pop("artwork")
     payload.pop("ink_hex")
@@ -84,9 +95,9 @@ def layout_key(design: ThreePenDesignRequest | None = None) -> str:
     return hashlib.sha256(blob).hexdigest()
 
 
-def compose_preview_sheet(preview_svg: str, *, pen: str, max_svg_bytes: int) -> str:
+def compose_preview_sheet(preview_svg: str, *, pen: str, pens: list[str] | None = None, max_svg_bytes: int) -> str:
     """Compose the buyer-visible sheet with the mapped primary pen ink."""
-    body = canonical_compose_body(preview_svg, artwork="image", ink_hex=INK_HEX[pen])
+    body = canonical_compose_body(preview_svg, artwork="image", ink_hex=INK_HEX[pen], pens=pens)
     return compose_sheet_svg(body, max_svg_bytes=max_svg_bytes)
 
 

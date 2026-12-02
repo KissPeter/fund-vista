@@ -103,7 +103,7 @@ async def create_design(body: ThreePenDesignRequest, request: Request) -> ThreeP
 
         geometry, layer_inks, preview_svg, plot_svg = await asyncio.to_thread(render_svgs, body)
         sheet_svg = await asyncio.to_thread(
-            compose_preview_sheet, preview_svg, pen=body.pen, max_svg_bytes=settings.max_upload_bytes,
+            compose_preview_sheet, preview_svg, pen=body.pen, pens=[body.pen, body.secondary_pen, body.third_pen], max_svg_bytes=settings.max_upload_bytes,
         )
         token = hashlib.sha256(sheet_svg.encode("utf-8")).hexdigest()[:40]
         await three_pen_store.put_sheet(token, sheet_svg)
@@ -113,7 +113,9 @@ async def create_design(body: ThreePenDesignRequest, request: Request) -> ThreeP
         sig = design_tokens.sign_design_token(design_id=image_id, exp=exp, secret=settings.hmac_secret)
 
         # Hidden proof result: use convert pipeline for server-computed stats/sidecar.
-        convert_params = ConvertParams(layer_groups=True)
+        # Contour-only: vectors trace directly (~8 ms) instead of the raster
+        # hatch path (~350 ms of GIL-bound Python); only stats/preview use it.
+        convert_params = ConvertParams(layer_groups=True, methods=["contour"])
         filename = convert_result_filename(image_id, convert_params, True, settings)
         result = await asyncio.to_thread(
             run_convert,

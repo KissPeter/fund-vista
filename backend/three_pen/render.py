@@ -31,14 +31,31 @@ def geometry_source_version() -> str:
     return hashlib.sha256(b"\n".join(sources)).hexdigest()[:12]
 
 
-def map_layer_inks(primary_pen: str) -> dict[str, str]:
-    """Map the three logical layers to distinct allowed pens on white paper."""
+def map_layer_inks(
+    primary_pen: str,
+    secondary_pen: str | None = None,
+    third_pen: str | None = None,
+) -> dict[str, str]:
+    """Map the three logical layers to pens on white paper.
+
+    When the secondary and third pens are omitted they are derived cyclically
+    from ``THREE_PEN_INK_ORDER`` after the primary pen, so the three layers
+    stay distinct. Explicit choices override the derived pens.
+    """
     if primary_pen not in ALLOWED_PENS:
         raise ValueError("unsupported pen")
     order = list(THREE_PEN_INK_ORDER)
     start = order.index(primary_pen)
     rotated = order[start:] + order[:start]
-    mapped = rotated[:3]
+    mapped = [primary_pen, rotated[1], rotated[2]]
+    if secondary_pen is not None:
+        if secondary_pen not in ALLOWED_PENS:
+            raise ValueError("unsupported pen")
+        mapped[1] = secondary_pen
+    if third_pen is not None:
+        if third_pen not in ALLOWED_PENS:
+            raise ValueError("unsupported pen")
+        mapped[2] = third_pen
     if len(set(mapped)) != 3:
         raise ValueError("layer ink mapping must be distinct")
     return dict(zip(LAYER_IDS, mapped, strict=True))
@@ -79,7 +96,7 @@ def map_label(layer_id: str, layer_inks: dict[str, str]) -> str:
 def render_svgs(body: ThreePenDesignRequest) -> tuple[GeometryResult, dict[str, str], str, str]:
     """Return geometry, layer ink map, preview SVG and plot SVG."""
     geometry = generate(body)
-    layer_inks = map_layer_inks(body.pen)
+    layer_inks = map_layer_inks(body.pen, body.secondary_pen, body.third_pen)
     preview_groups: list[tuple[str, str, str]] = []
     plot_groups: list[tuple[str, str, str]] = []
     for layer_id in LAYER_IDS:

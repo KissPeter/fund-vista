@@ -40,6 +40,8 @@ class ThreePenDesignRequest(BaseModel):
     seed: int = Field(default=SEED_DEFAULT, ge=0, le=SEED_MAX)
     paper: Literal["white"] = "white"
     pen: ThreePenPen = "blue"
+    secondary_pen: ThreePenPen | None = Field(default=None, exclude_if=lambda v: v is None)
+    third_pen: ThreePenPen | None = Field(default=None, exclude_if=lambda v: v is None)
     nodes: int = Field(default=NODES_DEFAULT, ge=NODES_MIN, le=NODES_MAX)
     square_mm: float = Field(default=SQUARE_MM_DEFAULT, ge=SQUARE_MM_MIN, le=SQUARE_MM_MAX)
     links: int = Field(default=LINKS_DEFAULT, ge=LINKS_MIN, le=LINKS_MAX)
@@ -61,6 +63,13 @@ class ThreePenDesignRequest(BaseModel):
         if value not in ALLOWED_PENS:
             raise ValueError("unsupported pen")
         return value
+
+    @model_validator(mode="after")
+    def _pens_distinct(self) -> ThreePenDesignRequest:
+        from backend.three_pen.render import map_layer_inks
+
+        map_layer_inks(self.pen, self.secondary_pen, self.third_pen)
+        return self
 
 
 class DesignToken(BaseModel):

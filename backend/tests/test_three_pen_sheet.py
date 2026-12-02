@@ -22,7 +22,7 @@ import httpx
 import pytest
 import uvicorn
 
-from backend.penplot.schemas import ComposeSheetRequest
+from backend.penplot.schemas import ComposeLayout, ComposeSheetRequest
 from backend.three_pen import compose
 from backend.three_pen.render import render_svgs
 from backend.three_pen.schemas import ThreePenDesignRequest
@@ -41,10 +41,10 @@ BOOT_BODY = {
     "marks": True,
 }
 
-THREE_PEN_ORDER_SHEET_SHA256 = "f7ccff354c6e357434c116170206b3358fde77dd9fd93e06641255713ee01560"
+THREE_PEN_ORDER_SHEET_SHA256 = "21a2f15daed0bb995fd5322bca41cf19a1372d3af44b82eaa6625d86dc29db3a"
 ORDER_SVG = (Path(__file__).parent / "fixtures" / "three-pen-order.svg").read_text(encoding="utf-8")
 MAX_SVG_BYTES = 8 * 1024 * 1024
-MARKERS = ('data-kp-frame="1"', 'data-kp-title-block="1"', 'data-kp-label="1"')
+MARKERS = ('data-kp-frame="1"',)
 ART_ATTRS = ("data-kp-art-dx", "data-kp-art-dy", "data-kp-art-scale", "data-kp-art-overlap")
 
 
@@ -93,8 +93,8 @@ def test_preview_and_order_use_one_composer_with_only_artwork_and_ink_differing(
     assert second["artwork"] == "inline" and second["ink_hex"] == "#000000"
     for key in set(first) - {"artwork", "ink_hex", "svg"}:
         assert first[key] == second[key], key
-    assert first["layout"] == compose.COMPOSE_LAYOUT
-    assert first["lines"] == compose.COMPOSE_LINES == ["THREE-PEN PATTERN"]
+    assert first["layout"] == ComposeLayout(**compose.COMPOSE_LAYOUT).model_dump(mode="json")
+    assert first["lines"] == compose.COMPOSE_LINES == []
     assert first["context_table"] == compose.COMPOSE_CONTEXT_TABLE
     assert _art_paths(first["svg"]) == _art_paths(second["svg"])
     assert first["svg"] != second["svg"]  # only the mapped ink strokes differ
@@ -107,8 +107,11 @@ def test_preview_and_order_sheets_share_path_data_and_placement():
     assert _art_paths(embedded) == _art_paths(ORDER_SVG)
 
     preview_root, order_root = _root(preview_sheet), _root(ORDER_SVG)
-    for key in ("width", "height", "viewBox", *ART_ATTRS):
+    for key in ("width", "height", "viewBox"):
         assert preview_root[key] == order_root[key], key
+    for key in ART_ATTRS:
+        if key in preview_root or key in order_root:
+            assert preview_root.get(key) == order_root.get(key), key
 
     image = re.search(r"<image[^>]*>", preview_sheet).group(0)
     transform = re.search(r'transform="matrix\(([^)]+)\)"', ORDER_SVG).group(1)
