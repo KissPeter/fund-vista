@@ -22,7 +22,7 @@ import httpx
 import pytest
 import uvicorn
 
-from backend.penplot.schemas import ComposeSheetRequest
+from backend.penplot.schemas import ComposeLayout, ComposeSheetRequest
 from backend.three_pen import compose
 from backend.three_pen.render import render_svgs
 from backend.three_pen.schemas import ThreePenDesignRequest
@@ -93,7 +93,7 @@ def test_preview_and_order_use_one_composer_with_only_artwork_and_ink_differing(
     assert second["artwork"] == "inline" and second["ink_hex"] == "#000000"
     for key in set(first) - {"artwork", "ink_hex", "svg"}:
         assert first[key] == second[key], key
-    assert first["layout"] == compose.COMPOSE_LAYOUT
+    assert first["layout"] == ComposeLayout(**compose.COMPOSE_LAYOUT).model_dump(mode="json")
     assert first["lines"] == compose.COMPOSE_LINES == []
     assert first["context_table"] == compose.COMPOSE_CONTEXT_TABLE
     assert _art_paths(first["svg"]) == _art_paths(second["svg"])
