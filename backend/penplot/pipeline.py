@@ -153,6 +153,9 @@ def effective_params_dump(params: ConvertParams, is_vector: bool) -> dict:
     # existing cache entries stay valid. Outside placements get their own key.
     if data.get("label", {}).get("placement") == "inside":
         data["label"].pop("placement", None)
+    # page.auto_orient is off by default: keep its key out.
+    if isinstance(data.get("page"), dict) and not data["page"].get("auto_orient"):
+        data["page"].pop("auto_orient", None)
     if not any(data.get("svg_meta", {}).values()):
         data.pop("svg_meta", None)
     # Gallery context table (issue #1058) is off by default: keep its key out.
