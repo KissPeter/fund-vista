@@ -33,6 +33,9 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+_NO_KEEPALIVE = httpx.Limits(max_keepalive_connections=0)
+
+
 def _wait_for_health(base_url: str, proc: subprocess.Popen, timeout_s: float = 30.0) -> None:
     deadline = time.time() + timeout_s
     last_err = ""
@@ -120,7 +123,12 @@ def public_live_server(tmp_path_factory: pytest.TempPathFactory):
 @pytest.fixture(scope="session")
 def http_client(live_server: str):
     """Client pointed at the internal server (60s for flow method)."""
-    with httpx.Client(base_url=live_server, timeout=60.0) as client:
+    # No idle keep-alive pooling: uvicorn closes idle connections after a few
+    # seconds, and reusing one at that instant raised "Server disconnected
+    # without sending a response". A fresh connection per request is explicit.
+    with httpx.Client(
+        base_url=live_server, timeout=60.0, limits=_NO_KEEPALIVE
+    ) as client:
         yield client
 
 
@@ -133,7 +141,9 @@ def internal_http_client(http_client: httpx.Client):
 @pytest.fixture(scope="session")
 def public_http_client(public_live_server: str):
     """Client pointed at the browser-reachable server; MUST see PNG only."""
-    with httpx.Client(base_url=public_live_server, timeout=60.0) as client:
+    with httpx.Client(
+        base_url=public_live_server, timeout=60.0, limits=_NO_KEEPALIVE
+    ) as client:
         yield client
 
 

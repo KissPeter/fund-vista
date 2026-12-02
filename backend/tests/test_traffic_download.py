@@ -42,7 +42,9 @@ class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     active = 0
     max_active = 0
-    lock = threading.Lock()
+    # A Condition (not a bare Lock): the fixture waits on it until every
+    # in-flight request of the previous test has finished.
+    lock = threading.Condition()
     started: list[float] = []
 
     def do_GET(self):  # noqa: N802
@@ -67,6 +69,7 @@ class _Handler(BaseHTTPRequestHandler):
         finally:
             with _Handler.lock:
                 _Handler.active -= 1
+                _Handler.lock.notify_all()
 
     def log_message(self, *args):  # noqa: D102 - silence the default stderr log
         pass
@@ -86,9 +89,14 @@ def archive_server():
 
 @pytest.fixture(autouse=True)
 def _reset_server_state():
-    _Handler.active = 0
-    _Handler.max_active = 0
-    _Handler.started = []
+    # Wait explicitly for the previous test's in-flight handlers to drain:
+    # resetting the counters under a still-sleeping handler let its later
+    # decrement push ``active`` below zero and hide real concurrency.
+    with _Handler.lock:
+        drained = _Handler.lock.wait_for(lambda: _Handler.active == 0, timeout=10.0)
+        assert drained, "archive_server still has requests in flight from a previous test"
+        _Handler.max_active = 0
+        _Handler.started = []
     yield
 
 
