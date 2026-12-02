@@ -116,6 +116,10 @@ _VECTOR_TONE_PARAMS = frozenset({
 _VECTOR_RASTER_METHODS = frozenset({"centerline", "hatch", "flow"})
 
 
+#: Content taller than this many times its width flips a landscape page to portrait
+#: when ``page.auto_orient`` is on.
+TALL_CONTENT_RATIO = 1.2
+
 def _vector_needs_raster(methods: list[str] | None) -> bool:
     """True when the selected generators need raster ink.
 
@@ -554,10 +558,20 @@ def run_convert(
         t0 = time.perf_counter()
         # Layout FIRST (px -> mm) so tolerances behave exactly like vpype's
         # post-layout units; then merge/simplify/sort/reloop in mm.
+        page_orientation = params.page.orientation
+        if params.page.auto_orient and page_orientation == "landscape":
+            _pts = [p for pl in (raw_px + grp_flat + extra_px) for p in pl]
+            if _pts:
+                _xs = [p[0] for p in _pts]
+                _ys = [p[1] for p in _pts]
+                _cw, _ch = max(_xs) - min(_xs), max(_ys) - min(_ys)
+                if _ch > TALL_CONTENT_RATIO * max(_cw, 1e-6):
+                    page_orientation = "portrait"
+                    warnings.append("page_auto_portrait")
         laid, page_w, page_h = layout(
             raw_px + grp_flat, src_w, src_h,
             size=params.page.size,
-            orientation=params.page.orientation,
+            orientation=page_orientation,
             margin_mm=params.page.margin_mm,
             reserve_bottom_mm=reserve_bottom_mm,
             padding_mm=params.page.padding_mm,
@@ -577,7 +591,7 @@ def run_convert(
             extra_laid, _, _ = layout(
                 extra_px, src_w, src_h,
                 size=params.page.size,
-                orientation=params.page.orientation,
+                orientation=page_orientation,
                 margin_mm=params.page.margin_mm,
                 reserve_bottom_mm=reserve_bottom_mm,
                 padding_mm=params.page.padding_mm,
