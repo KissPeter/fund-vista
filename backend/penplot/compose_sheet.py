@@ -5,9 +5,12 @@ shop's ``galleryCompose.ts``). This module moves that composition onto the
 server so the plot geometry lives in one place. Layer order matches the shop
 mock, bottom of the stack last:
 
-1. the artwork, fitted into the free area with its own aspect ratio. Default
-   ``artwork="image"``: embedded byte-for-byte as one ``<image>`` (base64 data
-   URI, so nothing in the artwork is re-parsed, re-simplified or re-escaped).
+1. the artwork, fitted into the free area with its own aspect ratio. An artwork
+   whose root carries ``data-kp-fit="ink"`` is fitted by its INK bbox instead
+   of its declared canvas (``_ink_bbox``), so blank canvas margins cannot
+   shrink the drawing. Default ``artwork="image"``: embedded byte-for-byte as
+   one ``<image>`` (base64 data URI, so nothing in the artwork is re-parsed,
+   re-simplified or re-escaped).
    ``artwork="inline"``: the artwork's own vector markup in one transformed
    ``<g data-kp-artwork>`` at the same box, so the plotter draws it. The group's
    matrix is the image-mode rule (the artwork's viewBox fitted with its own
@@ -44,6 +47,7 @@ import base64
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import struct
@@ -286,29 +290,51 @@ def _num(value: float) -> str:
     return "0" if text in ("", "-0") else text
 
 
-def _inline_fit(root, vp_w: float, vp_h: float, box: art_placement.Rect) -> tuple[Matrix, Matrix]:
-    """The artwork's viewBox fitted into ``box``, by the artwork's own preserveAspectRatio.
+def _inline_fit(
+    root, vp_w: float, vp_h: float, box: art_placement.Rect,
+    ink: tuple[float, float, float, float] | None = None,
+) -> tuple[Matrix, Matrix]:
+    """The artwork fitted into ``box``, by ``ink`` when given, else by its viewBox.
 
-    Returns ``(fit, to_sheet)``. ``fit`` maps the viewBox user space onto the
-    sheet in mm. It is the image-mode rule: the root's viewBox into the
+    Returns ``(fit, to_sheet)``. ``fit`` maps the artwork's user space onto the
+    sheet in mm, so the inline group can carry it as one matrix. ``to_sheet`` is
+    the affine ``(ax, ay, bx, by)`` that maps the viewport px polylines
+    parse_svg_vectors reports straight onto the sheet, so the gate reuses the
+    artwork's polylines without parsing it again.
+
+    Without ``ink`` this is the image-mode rule: the root's viewBox into the
     ``<image>`` box with the root's preserveAspectRatio, derived by
-    svg_vector._viewbox_ctm (none, x/y Min/Mid/Max, meet, slice). Without a
-    viewBox the user space is the artwork's viewport px, as parse_svg_vectors
-    reads it. ``to_sheet`` is the affine ``(ax, ay, bx, by)`` that maps the
-    viewport px polylines parse_svg_vectors reports straight onto the sheet, so
-    the gate reuses the artwork's polylines without parsing it again.
+    svg_vector._viewbox_ctm (none, x/y Min/Mid/Max, meet, slice). With ``ink``
+    (an ink-fit artwork) the ink bbox is centred in the box at the largest
+    uniform scale that fits, regardless of preserveAspectRatio: the box itself
+    was already sized to the ink aspect.
     """
     vb = _parse_viewbox(root.attrib.get("viewBox") or root.attrib.get("viewbox"))
     par = root.attrib.get("preserveAspectRatio")
     vbx, vby, vbw, vbh = vb if vb else (0.0, 0.0, vp_w, vp_h)
     bx, by, bw, bh = box
-    fit_ctm = _viewbox_ctm(vbx, vby, vbw, vbh, bw, bh, par)
-    fit: Matrix = (fit_ctm[0], 0.0, 0.0, fit_ctm[3], fit_ctm[4] + bx, fit_ctm[5] + by)
     # parse_svg_vectors maps user space to the viewport px with the same rule.
     view_ctm = _viewbox_ctm(vbx, vby, vbw, vbh, vp_w, vp_h, par) if vb else (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
-    ax = fit[0] / view_ctm[0]
-    ay = fit[3] / view_ctm[3]
-    to_sheet = (ax, ay, fit[4] - ax * view_ctm[4], fit[5] - ay * view_ctm[5])
+    if ink is not None:
+        ix, iy, iw, ih = ink
+        s = min(bw / iw, bh / ih)
+        to_sheet = (
+            s, s,
+            bx + (bw - iw * s) / 2 - ix * s,
+            by + (bh - ih * s) / 2 - iy * s,
+        )
+    else:
+        fit_ctm = _viewbox_ctm(vbx, vby, vbw, vbh, bw, bh, par)
+        fit: Matrix = (fit_ctm[0], 0.0, 0.0, fit_ctm[3], fit_ctm[4] + bx, fit_ctm[5] + by)
+        ax = fit[0] / view_ctm[0]
+        ay = fit[3] / view_ctm[3]
+        to_sheet = (ax, ay, fit[4] - ax * view_ctm[4], fit[5] - ay * view_ctm[5])
+        return fit, to_sheet
+    ax, ay, dx, dy = to_sheet
+    fit = (
+        ax * view_ctm[0], 0.0, 0.0, ay * view_ctm[3],
+        ax * view_ctm[4] + dx, ay * view_ctm[5] + dy,
+    )
     return fit, to_sheet
 
 
@@ -452,6 +478,7 @@ class _Artwork:
     root_w: float | None
     root_h: float | None
     mask: art_placement.InkMask | None
+    ink_bbox: tuple[float, float, float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -472,10 +499,56 @@ class _Plan:
     placed: art_placement.ArtPlacement
 
 
+def _has_ink_fit(root) -> bool:
+    """True when the artwork root opts into the ink-bbox fit (``data-kp-fit``)."""
+    return (root.attrib.get("data-kp-fit") or "").strip().lower() == "ink"
+
+
+def _ink_bbox(
+    polylines: list[Polyline],
+) -> tuple[float, float, float, float] | None:
+    """The artwork's ink bounds in viewport px: ``(x, y, w, h)``.
+
+    ``None`` when there is no finite ink or it is a point/line (zero width or
+    height), where a bbox aspect would be meaningless: such an artwork keeps
+    the canvas fit.
+    """
+    xs: list[float] = []
+    ys: list[float] = []
+    for pl in polylines:
+        for x, y in pl:
+            if math.isfinite(x) and math.isfinite(y):
+                xs.append(x)
+                ys.append(y)
+    if not xs:
+        return None
+    x0, y0 = min(xs), min(ys)
+    w, h = max(xs) - x0, max(ys) - y0
+    if w <= 0.0 or h <= 0.0:
+        return None
+    return (x0, y0, w, h)
+
+
 def _artwork(root, polylines, vp_w: float, vp_h: float, *, with_mask: bool) -> _Artwork:
-    """Artwork facts for the layout. The ink mask is built once per request."""
-    mask = art_placement.ink_mask(polylines, vp_w, vp_h) if with_mask else None
-    return _Artwork(_root_length(root, "width"), _root_length(root, "height"), mask)
+    """Artwork facts for the layout. The ink mask is built once per request.
+
+    With ``data-kp-fit="ink"`` the mask covers the ink bbox (shifted to its own
+    origin), because that is what the box now maps; otherwise it covers the
+    whole viewport, which is what the ``<image>`` letterboxes into the box.
+    """
+    ink = _ink_bbox(polylines) if _has_ink_fit(root) else None
+    if ink is None:
+        mask = art_placement.ink_mask(polylines, vp_w, vp_h) if with_mask else None
+    else:
+        if with_mask:
+            ix, iy, iw, ih = ink
+            shifted = [[(x - ix, y - iy) for x, y in pl] for pl in polylines]
+            mask = art_placement.ink_mask(shifted, iw, ih)
+        else:
+            mask = None
+    return _Artwork(
+        _root_length(root, "width"), _root_length(root, "height"), mask, ink,
+    )
 
 
 def _plan_sheet(body: ComposeSheetRequest, art: _Artwork) -> _Plan:
@@ -547,13 +620,19 @@ def _plan_sheet(body: ComposeSheetRequest, art: _Artwork) -> _Plan:
         )
 
     # Artwork: centred in [margin+pad+top, band_top] x [margin+pad, w-margin-pad],
-    # keeping its own aspect when the root declares its size.
+    # keeping its own aspect. An ink-fit artwork keeps its INK aspect (the box
+    # maps the ink bbox, not the canvas); everything else keeps the declared
+    # root size.
     art_top = margin + pad + art_reserve_top
     area_w = w - 2 * (margin + pad)
     area_h = band_top - art_top
     box_w, box_h = area_w, area_h
-    if art.root_w is not None and art.root_h is not None:
+    art_aspect: float | None = None
+    if art.ink_bbox is not None:
+        art_aspect = art.ink_bbox[2] / art.ink_bbox[3]
+    elif art.root_w is not None and art.root_h is not None:
         art_aspect = art.root_w / art.root_h
+    if art_aspect is not None:
         if art_aspect > area_w / area_h:
             box_h = area_w / art_aspect
         else:
@@ -844,10 +923,19 @@ def compose_sheet_svg(body: ComposeSheetRequest, *, max_svg_bytes: int) -> str:
     art_sheet: list[list[tuple[float, float]]] = []
     furniture: list[list[tuple[float, float]]] = []
     if body.artwork == "inline":
-        fit, to_sheet = _inline_fit(root, vp_w, vp_h, box)
+        fit, to_sheet = _inline_fit(root, vp_w, vp_h, box, art.ink_bbox)
         parts.append(_inline_artwork(svg_text, root, fit))
         art_sheet = _affine_polylines(polylines, to_sheet)
         _assert_within_box(art_sheet, box)
+    elif art.ink_bbox is not None:
+        # The whole canvas is drawn at the ink's scale: the ink lands exactly in
+        # the box, and the canvas' blank margins fall outside it as transparent
+        # pixels (the sheet clips them at its own edge).
+        _fit, to_sheet = _inline_fit(root, vp_w, vp_h, box, art.ink_bbox)
+        ax, ay, dx, dy = to_sheet
+        parts.append(_artwork_element(
+            data, x=dx, y=dy, width=vp_w * ax, height=vp_h * ay,
+        ))
     else:
         parts.append(
             _artwork_element(data, x=box[0], y=box[1], width=box[2], height=box[3])
