@@ -1055,6 +1055,97 @@ def test_inline_and_image_share_the_placement_around_the_table():
     assert _close(a, s) and _close(d, s) and _close(e, tx) and _close(f, ty)
 
 
+# -- ink fit: data-kp-fit="ink" ------------------------------------------------
+#
+# The canvas is 200 x 100, the ink is a 60 x 80 portrait rect at (20, 10): about
+# 30 percent of the canvas width is blank on each side. Without the flag the
+# whole canvas is letterboxed; with it the ink fills the free area.
+
+INK_FIT_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" '
+    'viewBox="0 0 200 100" data-kp-fit="ink">'
+    '<path d="M 20 10 L 80 10 L 80 90 L 20 90 Z" fill="none" stroke="#000"/></svg>'
+)
+
+ART_TOP = MARGIN + 5.0
+ART_AREA_H = (H - MARGIN - (5.0 + cs.LINE_GAP_MM)) - ART_TOP
+ART_AREA_W = W - 2 * (MARGIN + 5.0)
+
+
+def test_ink_fit_sizes_the_box_by_the_ink_not_the_canvas():
+    root = _root(_compose(svg=INK_FIT_SVG, lines=["Title"]))
+    img = _image(root)
+    x, y, w, h = (float(img.attrib[k]) for k in ("x", "y", "width", "height"))
+    # The whole canvas is still embedded at one uniform scale.
+    assert _close(w / h, 2.0)
+    k = w / 200.0
+    ink_x, ink_y, ink_w, ink_h = x + 20 * k, y + 10 * k, 60 * k, 80 * k
+    # The ink keeps its own 0.75 aspect and takes the free area's full width.
+    assert _close(ink_w / ink_h, 0.75)
+    assert _close(ink_w, ART_AREA_W)
+    assert _close(ink_h, ART_AREA_W / 0.75)
+    assert ink_h <= ART_AREA_H + TOL
+    # Centred in the free area.
+    assert _close(ink_x + ink_w / 2, W / 2)
+    assert _close(ink_y + ink_h / 2, ART_TOP + ART_AREA_H / 2)
+
+
+def test_ink_fit_without_the_flag_keeps_the_canvas_letterbox():
+    root = _root(_compose(svg=INK_FIT_SVG.replace(' data-kp-fit="ink"', ""), lines=["Title"]))
+    img = _image(root)
+    assert _close(float(img.attrib["width"]), ART_AREA_W)
+    assert _close(float(img.attrib["height"]), ART_AREA_W / 2.0)  # 200 x 100 canvas
+
+
+def test_ink_fit_falls_back_when_the_ink_has_no_area():
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" '
+        'viewBox="0 0 200 100" data-kp-fit="ink">'
+        '<path d="M 10 10 L 190 10" fill="none" stroke="#000"/></svg>'
+    )
+    img = _image(_root(_compose(svg=svg, lines=["Title"])))
+    # A zero-height bbox has no aspect: the declared canvas is letterboxed.
+    assert _close(float(img.attrib["width"]), ART_AREA_W)
+    assert _close(float(img.attrib["height"]), ART_AREA_W / 2.0)
+
+
+def test_ink_fit_inline_maps_the_ink_into_the_same_box():
+    img = _image(_root(_compose(svg=INK_FIT_SVG, lines=["Title"])))
+    x, y, w, h = (float(img.attrib[k]) for k in ("x", "y", "width", "height"))
+    k = w / 200.0
+    box = (x + 20 * k, y + 10 * k, 60 * k, 80 * k)
+    out = _compose(svg=INK_FIT_SVG, lines=["Title"], artwork=INLINE_OK)
+    a, _b, _c, d, e, f = _group_matrix(_root(out))
+    # User (20, 10)..(80, 90) lands on the box's corners.
+    assert _close(e + 20 * a, box[0]) and _close(f + 10 * d, box[1])
+    assert _close((80 - 20) * a, box[2]) and _close((90 - 10) * d, box[3])
+    # The root flag never leaks onto the sheet.
+    assert "data-kp-fit" not in out
+    group = _art_group(_root(out))
+    pts = [p for el in group.iter() for p in _xy(el)]
+    assert pts
+    bx, by, bw, bh = box
+    for ux, uy in pts:
+        mm_x, mm_y = e + ux * a, f + uy * d
+        assert bx - TOL <= mm_x <= bx + bw + TOL
+        assert by - TOL <= mm_y <= by + bh + TOL
+
+
+def test_ink_fit_table_mask_covers_the_ink_bbox():
+    art = INK_FIT_SVG.replace(
+        '<path d="M 20 10 L 80 10 L 80 90 L 20 90 Z" fill="none" stroke="#000"/>',
+        '<rect x="120" y="10" width="60" height="80" fill="#000"/>',
+    )
+    kwargs = {"svg": art, "lines": ["Title"], "context_table": TABLE_TOP_RIGHT}
+    image = _root(_compose(**kwargs))
+    inline = _root(_compose(artwork=INLINE_OK, **kwargs))
+    # The mask is built over the ink bbox, not the canvas, so both forms place
+    # the same box and the real ink clears the table.
+    assert _placement(image) == _placement(inline)
+    assert _placement(image)["data-kp-art-overlap"] == "0"
+    _assert_drawn_ink_clears_table(image, art.encode())
+
+
 @pytest.mark.parametrize("svg", [ART_SVG, SEIRAN_SVG])
 def test_inline_sheet_has_no_image_text_or_nested_svg(svg):
     out = _compose(svg=svg, lines=["Title", "Subtitle"], context_table=TABLE_TOP_RIGHT,
