@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from backend.weather import availability as _avail
 from backend.weather.cache import cache_get, cache_set, weather_cache_key
 from backend.weather.config import (
-    ATTRIBUTION,
+    attribution,
     CITIES,
     LAYER_FIELDS,
     LAYER_IDS,
@@ -35,7 +35,7 @@ from backend.weather.render import compose_artwork
 log = logging.getLogger(__name__)
 
 #: Bump when the composed SVG changes meaning, so cached renders expire.
-RENDER_VERSION = "r1"
+RENDER_VERSION = "r2"
 
 _TOKEN_RE = re.compile(r"^[0-9a-f]{40}$")
 
@@ -79,10 +79,12 @@ class RenderSpec:
             needed |= LAYER_FIELDS[layer]
         return frozenset(needed)
 
-    def token(self) -> str:
-        """sha1 of every parameter that changes the artwork (plus the renderer version)."""
+    def token(self, year: int | None = None) -> str:
+        """sha1 of every parameter that changes the artwork (plus the renderer version
+        and the credit year, which is lettered on the sheet)."""
         payload = {
             "v": RENDER_VERSION,
+            "credit": attribution(year),
             "date": self.date.isoformat(),
             "time": self.time,
             "region": self.region,
@@ -99,14 +101,17 @@ def _cache_key(token: str) -> str:
 
 
 async def render(spec: RenderSpec, *, reader: FieldReader | None = None,
-                 geo: Geography | None = None) -> dict:
+                 geo: Geography | None = None, year: int | None = None) -> dict:
     """Return ``{"svg", "stats", "warnings", "attribution", "token", "cache_hit"}``.
 
     Raises :class:`WeatherError` for an out-of-window date (422 ``out_of_range``),
     a failed field read (502 ``weather_source_unavailable``) and a plot longer
     than :data:`MAX_PLOT_LENGTH_M` (422 ``weather_too_long``, never cached).
     """
-    token = spec.token()
+    if year is None:
+        year = dt.datetime.now(dt.timezone.utc).year
+    credit = attribution(year)
+    token = spec.token(year)
     cached = await cache_get(_cache_key(token))
     if cached is not None:
         try:
@@ -147,6 +152,7 @@ async def render(spec: RenderSpec, *, reader: FieldReader | None = None,
         compose_artwork,
         region=region, orientation=spec.orientation, layers=spec.layers,
         cities=spec.cities, geo=base.clipped(region), grid=grid, fields=fields,
+        credit=credit,
     )
     total = artwork.stats["total"]
     length_m = total["mm"] / 1000.0
@@ -161,7 +167,7 @@ async def render(spec: RenderSpec, *, reader: FieldReader | None = None,
         "svg": artwork.svg,
         "stats": artwork.stats,
         "warnings": artwork.warnings,
-        "attribution": ATTRIBUTION,
+        "attribution": credit,
     }
     await cache_set(_cache_key(token), json.dumps(doc, separators=(",", ":")))
     return {**doc, "token": token, "cache_hit": False}

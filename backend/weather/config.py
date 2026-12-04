@@ -126,12 +126,26 @@ LABEL_HEIGHT_MM = 2.2
 LABEL_FONT = "futural"
 LABEL_PAD_MM = 0.4
 
-#: Credit for the artwork's data (render response). The exact Copernicus wording
-#: is PENDING verification against the C3S licence page (docs/weather-sources.md);
-#: this is the placeholder from the plan, lettered by compose-sheet, not drawn here.
-ATTRIBUTION = (
-    "ERA5 reanalysis, ECMWF / Copernicus Climate Change Service, CC BY 4.0, data modified"
+#: The credit for the artwork's data: the ONE string, lettered as plotted strokes
+#: in the bottom inset of every weather sheet (render.credit_strokes) and returned
+#: as ``attribution`` by the render, import and ink-split responses. Wording per
+#: docs/weather-sources.md section 1a (shop repo); ``{year}`` is the render year.
+#: Edit the wording HERE only.
+ATTRIBUTION_TEMPLATE = (
+    "Contains modified Copernicus Climate Change Service information {year} "
+    "(ERA5, ECMWF). CC BY 4.0: creativecommons.org/licenses/by/4.0"
 )
+
+#: Cap height of the credit lettering (mm). The line is scaled down, never wrapped,
+#: when it is wider than the sheet inside the artwork inset.
+CREDIT_HEIGHT_MM = 1.8
+
+
+def attribution(year: int | None = None) -> str:
+    """The credit text for a render in ``year`` (default: the current UTC year)."""
+    if year is None:
+        year = dt.datetime.now(dt.timezone.utc).year
+    return ATTRIBUTION_TEMPLATE.format(year=year)
 
 #: Region cities, label text and (lat, lon). Budapest is the default city.
 CITIES: dict[str, tuple[float, float]] = {

@@ -1003,9 +1003,9 @@ def test_stored_design_is_split_without_rerendering(live, monkeypatch, tmp_path,
     assert all(f["svg"].startswith("<svg") for f in body["files"])
     expected = {"traffic": "adsb.lol", "airport": "OpenStreetMap"}.get(kind, "")
     if kind == "weather":
-        from backend.weather.config import ATTRIBUTION as WEATHER_ATTRIBUTION
+        from backend.weather.config import attribution as weather_attribution
 
-        assert body["attribution"] == WEATHER_ATTRIBUTION
+        assert body["attribution"] == weather_attribution()
     else:
         assert expected in body["attribution"]
 

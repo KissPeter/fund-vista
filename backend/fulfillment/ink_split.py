@@ -135,7 +135,7 @@ def pcb_group_ink(group_id: str, pen_ink: str, layer_inks: dict[str, str]) -> st
 #: Weather layers that always ride the Pen ink: the basemap (coast,
 #: borders) and the city labels. The data layers (streamlines, isobars,
 #: z500, isotherms, markers) take their own ink when the buyer picks one.
-WEATHER_PEN_LAYERS: frozenset[str] = frozenset({"coast", "borders", "cities"})
+WEATHER_PEN_LAYERS: frozenset[str] = frozenset({"coast", "borders", "cities", "sourceline"})
 
 
 def weather_group_ink(

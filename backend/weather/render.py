@@ -1,8 +1,10 @@
 """Compose the weather map artwork: one layered SVG, no frame, no title, no text.
 
 Pure numpy and contourpy; no network, no cache. The sheet frame, title and
-attribution lettering belong to ``POST /v1/compose-sheet`` (AGENTS.md "One
-sheet source"). The output has one group per requested layer, each carrying
+title lettering belong to the sheet composer (AGENTS.md "One sheet source").
+The data credit line is the one exception: it is drawn here, in the bottom
+inset, so every path that carries this draft (preview convert, ink-split order
+file) carries the credit. The output has one group per requested layer, each carrying
 ``data-layer`` so the shop can split inks later. Every drawn point is clipped to
 the view. Coordinates are sheet millimetres (the viewBox is in mm), so path
 lengths read straight off the output for the plot-time estimate.
@@ -20,6 +22,7 @@ from backend.weather.config import (
     ARTWORK_INSET_MM,
     CITIES,
     CITY_DOT_MM,
+    CREDIT_HEIGHT_MM,
     ISOTHERM_HEAVY_EVERY,
     LABEL_HEIGHT_MM,
     LABEL_PAD_MM,
@@ -57,7 +60,14 @@ LAYER_LABELS = {
     "isotherms": "T500 isotherms",
     "markers": "H and L",
     "cities": "Cities",
+    "sourceline": "Data source line",
 }
+
+#: The credit group is not a requestable layer: it is added by compose_artwork when
+#: a credit text is passed, always last, and rides the Pen ink. Its id MUST NOT
+#: contain "credit": the SVG parser drops any such element as the download-only
+#: visible credit (svg_vector._is_credit), which would delete the plotted line.
+CREDIT_ID = "sourceline"
 
 
 @dataclass(frozen=True)
@@ -190,6 +200,7 @@ def compose_artwork(
     geo: Geography,
     grid: tuple[np.ndarray, np.ndarray] | None = None,
     fields: dict[str, np.ndarray] | None = None,
+    credit: str | None = None,
 ) -> Artwork:
     """Compose the layered artwork. ``grid`` is ``(lat, lon)``; ``fields`` maps
     field names (see :data:`backend.weather.config.LAYER_FIELDS`) to ``(nlat, nlon)``.
@@ -295,7 +306,30 @@ def compose_artwork(
             taken.append(slot)
             ink.add(_clip_strokes(value.placed(slot.x0 + LABEL_PAD_MM, slot.y0 + LABEL_PAD_MM), frame_box))
 
+    if credit:
+        credit_ink = _Ink()
+        credit_ink.add(credit_strokes(credit, orientation))
+        inks[CREDIT_ID] = credit_ink
     return _assemble(orientation, layers, inks, warnings)
+
+
+def credit_strokes(text: str, orientation: str) -> list[Polyline]:
+    """One centred line of credit lettering in the bottom artwork inset (mm).
+
+    The inset is clear of the map frame by construction (fit_frame), so the line
+    never meets the artwork. A line wider than the sheet inside the inset is
+    scaled down, never wrapped or cut.
+    """
+    sheet_w, sheet_h = SHEET_MM[orientation]
+    avail = sheet_w - 2 * ARTWORK_INSET_MM
+    height = CREDIT_HEIGHT_MM
+    text_l = lettering(text, height)
+    if text_l.width > avail > 0:
+        height *= avail / text_l.width
+        text_l = lettering(text, height)
+    x0 = (sheet_w - text_l.width) / 2.0
+    y0 = sheet_h - ARTWORK_INSET_MM / 2.0 - text_l.height / 2.0
+    return text_l.placed(x0, y0)
 
 
 def _clip_strokes(strokes: list[Polyline], box: Box) -> list[Polyline]:
@@ -315,7 +349,7 @@ def _assemble(orientation: str, layers: tuple[str, ...], inks: dict[str, _Ink],
     layer_stats: dict[str, dict] = {}
     total_paths = 0
     total_mm = 0.0
-    for name in LAYER_IDS:
+    for name in (*LAYER_IDS, CREDIT_ID):
         if name not in inks:
             continue
         ink = inks[name]
@@ -350,4 +384,4 @@ def _assemble(orientation: str, layers: tuple[str, ...], inks: dict[str, _Ink],
     return Artwork(svg="\n".join(out), stats=stats, warnings=sorted(set(warnings)))
 
 
-__all__ = ["Artwork", "Frame", "compose_artwork", "fit_frame"]
+__all__ = ["Artwork", "Frame", "compose_artwork", "credit_strokes", "fit_frame"]
