@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# cue-clip CUES.yaml IN.mp4 OUT.mp4 --lang hu|en
+# Overlay timed text cues (hook, labels, CTA) on a finished 9:16 clip.
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}" exec uv run --project "$here" python -m plotvid.cues "$@"

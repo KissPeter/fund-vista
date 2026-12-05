@@ -118,6 +118,7 @@ tools/plotvid/plotvid-folder /path/raw/lhbp --plan /path/processed/lhbp/lhbp.pla
 ```
 
 - **`--intro LANG=SVG`** (repeatable): every clip is written once per language as `<clip>-<LANG>.mp4` and the plain clip is not kept. The overlay and logo are described under *Intro overlay and logo* above. The SVGs live in `tools/plotvid/common/` (copies of `raw/common`: keep them in sync when you edit one).
+- **`--cues YAML`** (with `--cue-lang LANG`, repeatable, default every language in the file): timed text cues instead of the intro card, one clip per language, `<clip>-<LANG>.mp4`. It excludes `--intro`; the logo runs over the whole clip except the outro, as in a plain run. The ribbon set is `common/cues-ribbon.yaml`. See *Text cues* below.
 - **`--max-slides N`** (default 3): a clip shows at most N photos at the end, before the outro. With more photos in the folder, every clip gets its own random pick (seeded by `videos.seed`), kept in capture order. The pick is saved per clip in the plan (`images`) and reused when the plan is replayed.
 - **`--jobs N`** (default 4): clips are rendered (and given their per-language intro) in N worker processes at once; the source analysis uses the same cap.
 - **`--plan JSON`:** every run writes `<name>.plan.json` next to the clips (segments of each clip: file, start, end, part, relaxation level; image order; seed). Replaying it skips detection and planning and renders the same clips, for example to add a language later or to re-render after changing only the overlay. The videos named in it must still be in the folder.
@@ -132,6 +133,25 @@ tools/plotvid/plotvid-folder /path/raw/lhbp --plan /path/processed/lhbp/lhbp.pla
 - **Skipped files:** names starting with `.`, including macOS `._*` companions, and any other extension.
 - **Final photo:** the YAML's `final_photo` is ignored, because the slideshow replaces it. A folder with photos but no videos gets the slideshow and outro only.
 - **Failures:** the log ends with `-> <out>` on success, or `plotvid.folder: <reason>`.
+
+## Text cues (`plotvid.cues`)
+A cue file lists a few pills of text (hook, step labels, call to action), each with an `anchor`, `offset_s`, `dur_s`, a `style` and its `text` per language. Between cues there is no text.
+
+- **Anchors:** `start`, `end`, `footage:N` (the N-th footage segment, 0-based), `slides_last` (the last slideshow photo), `outro`. A clip not made by `plotvid-folder` only has `start` and `end`. An offset may be negative (`end` with `-3.8`).
+- **Styles:** `hook` (88 px, y 420), `cta` (72 px, y 420) and `label` (64 px, y 570); `screen_hook` (72 px) and `screen_label` (62 px) at y 490, below the shop UI's tab bar. Hook and CTA carry a six-pen colour rule. Black pill at 90 %, bold yellow text (`#ffd23f`), 0.25 s fade in and out. A text too wide for one line (960 px pill) wraps into two balanced lines. Positions are for 1080x1920 and scale with the width; other aspect ratios are refused.
+- **Rules**, checked before any render and before earlier clips are replaced (`cues.validate`): text MUST be on screen for at most 50 % of the clip, no cue MUST start before 0.3 s, cues MUST be at least `min_gap_s` apart (default 3 s), and no cue MUST run into the outro card. A cue file whose text cannot fit the pill in two lines MUST be rejected when it is loaded.
+- **Files:** `common/cues-ribbon.yaml` (plot clips: hook, pen change, weave, CTA) and `common/cues-ribbon-screen.yaml` (the shop's screen recording: hook and one step label).
+
+```bash
+# one clip per language, cues instead of the intro card
+tools/plotvid/plotvid-folder /path/raw/ribbon --plan /path/processed/ribbon/ribbon.plan.json \
+  --cues tools/plotvid/common/cues-ribbon.yaml
+
+# a finished 9:16 clip, for example the screen recording
+tools/plotvid/cue-clip tools/plotvid/common/cues-ribbon-screen.yaml IN.mp4 OUT.mp4 --lang hu
+```
+
+Replaying a plan with `--cues` replaces the earlier clips of that name, plain and per language.
 
 ## Licensing
 NumPy (BSD-3), Pillow (HPND), PyYAML (MIT) and opencv-python-headless (Apache-2.0) are permissive. ffmpeg's licence depends on how it was built; builds with libx264 are GPL, which is fine for rendering our own videos.

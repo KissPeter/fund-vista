@@ -1,0 +1,28 @@
+# Text cues for a ribbon plot clip (plotvid-folder --cues). Design: docs/ribbon-video-overlay-design.md
+# (pen-pixel-shop). Anchors: start, footage:N (N-th footage segment, 0-based), slides_last, outro, end.
+min_gap_s: 3.0
+cues:
+  - id: hook
+    style: hook
+    anchor: start
+    offset_s: 0.3
+    dur_s: 2.0
+    text: {en: "Six pens. One ribbon.", hu: "Hat toll. Egy szalag."}
+  - id: pen-change
+    style: label
+    anchor: footage:1
+    offset_s: 0.6
+    dur_s: 2.0
+    text: {en: "New pen, new colour", hu: "Új toll, új szín"}
+  - id: weave
+    style: label
+    anchor: footage:2
+    offset_s: 0.6
+    dur_s: 2.5
+    text: {en: "All six strands cross here", hu: "Itt fonódik át mind a hat szál"}
+  - id: cta
+    style: cta
+    anchor: slides_last
+    offset_s: 0.0
+    dur_s: 2.4
+    text: {en: "Your own ribbon: pen-pixel.shop", hu: "Saját szalag: pen-pixel.hu"}
