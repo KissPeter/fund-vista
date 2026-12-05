@@ -20,6 +20,11 @@ end, part) of each clip. ``--plan JSON`` replays it, re-rendering the same clips
 ``--intro LANG=SVG`` (repeatable) adds the animated intro overlay and the fading
 logo: every clip is then written once per language as ``<clip>-<LANG>.mp4``.
 
+``--cues YAML`` (with ``--cue-lang LANG``, repeatable, default: every language in the
+file) adds timed text cues instead (see ``plotvid.cues``): hook, step labels and a
+call to action with no text in between, one clip per language. The logo then runs
+over the whole clip except the outro, as without overlays. It excludes ``--intro``.
+
 Order in the MP4: intro, footage, slideshow, outro. Output goes to the same path
 with the ``raw`` folder replaced by ``processed`` (``.../raw/lhbp`` ->
 ``.../processed/lhbp/lhbp_NN.mp4``); earlier clips of that name are replaced.
@@ -46,7 +51,7 @@ from pathlib import Path
 import yaml
 from PIL import Image, ImageFilter, ImageOps
 
-from plotvid import assign, cli, config, events, overlay, probe, render
+from plotvid import assign, cli, config, cues, events, overlay, probe, render
 
 DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "folder.yaml"
 VIDEO_EXTS = {".mov", ".mp4", ".m4v"}
@@ -271,9 +276,18 @@ def _clips_from_plan(plan: dict, infos: list[probe.SourceInfo]) -> list[list[ren
 def _finish_clip(job: tuple) -> tuple[list[Path], float]:
     """Render one clip and, with intros, one overlaid file per language. Runs in a
     worker process; returns the finished files and the clip's length."""
-    parts, size, fps, render_cfg, out, wm, intros, logo, outro_s = job
+    parts, size, fps, render_cfg, out, wm, intros, logo, outro_s, cue_job = job
     render.render(parts, size, fps, render_cfg, out, watermark=wm)
     duration = round(render.expected_duration(parts, render_cfg), 2)
+    if cue_job is not None:
+        cue_set, anchors, langs = cue_job
+        finals = []
+        for lang in langs:
+            final = out.with_name(f"{out.stem}-{lang}.mp4")
+            cues.apply(cue_set, anchors, lang, out, final, outro_start_s=anchors["outro"])
+            finals.append(final)
+        out.unlink()
+        return finals, duration
     if not intros:
         return [out], duration
     finals = []
@@ -288,9 +302,15 @@ def _finish_clip(job: tuple) -> tuple[list[Path], float]:
 def process(folder: Path, cfg_path: Path, slide_s: float,
             overrides: dict[str, float], intros: dict[str, Path] | None = None,
             plan_path: Path | None = None, max_slides: int = MAX_SLIDES,
-            n_jobs: int | None = None) -> Path:
+            n_jobs: int | None = None, cue_set: cues.CueSet | None = None,
+            cue_langs: list[str] | None = None) -> Path:
     folder = folder.resolve()
     name = folder.name
+    if cue_set is not None and intros:
+        raise RuntimeError("--cues and --intro cannot be combined")
+    cue_langs = cue_langs or (cue_set.langs if cue_set is not None else [])
+    if cue_set is not None and not cue_langs:
+        raise RuntimeError("the cue file has no language shared by all its cues")
     out_root = output_dir(folder)
     work = work_dir(folder)
     work.mkdir(parents=True, exist_ok=True)
@@ -355,11 +375,6 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
                                           f"slideshow_{len(slide_parts) + 1:02d}")
 
     # Every clip is the intro, then footage, then the slideshow, then the outro.
-    # Earlier clips of this name are replaced, so a shorter run leaves no stale ones.
-    for pattern in (f"{name}_[0-9][0-9].mp4", f"{name}_[0-9][0-9]-*.mp4", f"{name}-*.mp4"):
-        for old in out_root.glob(pattern):
-            old.unlink()
-    (out_root / f"{name}.mp4").unlink(missing_ok=True)
     jobs = []
     for i, footage in enumerate(clips):
         slide_part = slide_parts[tuple(p.name for _, _, p in picks[i])]
@@ -369,8 +384,22 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
         # The logo runs over the whole clip except the outro, which carries its own.
         wm = None if wm_size is None else render.Watermark(
             wm_png, wm_size, render.expected_duration(parts, cfg.render) - outro_part.duration_s)
+        cue_job = None
+        if cue_set is not None:
+            xf = cfg.render.crossfade_s if cfg.render.transition == "crossfade" else 0.0
+            anchors = cues.timeline([p.duration_s for p in parts], xf, intro_part is not None,
+                                    len(footage), slide_part is not None, slide_s)
+            for lang in cue_langs:  # fail before any render when a cue breaks the rules
+                cues.validate(cues.place(cue_set, anchors, lang), anchors["end"],
+                              anchors["outro"], cue_set.min_gap_s)
+            cue_job = (cue_set, anchors, cue_langs)
         jobs.append((parts, size, fps, cfg.render, out, wm, intros or {}, logo,
-                     outro_part.duration_s))
+                     outro_part.duration_s, cue_job))
+    # Only now, after every cue check has passed, are earlier clips of this name replaced
+    for pattern in (f"{name}_[0-9][0-9].mp4", f"{name}_[0-9][0-9]-*.mp4", f"{name}-*.mp4"):
+        for old in out_root.glob(pattern):
+            old.unlink()
+    (out_root / f"{name}.mp4").unlink(missing_ok=True)
     # Clips are independent ffmpeg runs, and one run uses few cores (the filter graph
     # is mostly serial), so render several at once.
     workers = max(1, min(len(jobs), n_jobs or MAX_JOBS, os.cpu_count() or 1))
@@ -420,11 +449,29 @@ def main(argv: list[str] | None = None) -> int:
                     help="animated intro overlay (see plotvid.overlay) and fading logo; "
                          "repeat for more languages: one clip per language, named "
                          "<clip>-<LANG>.mp4, e.g. --intro hu=common/intro-hu.svg")
+    ap.add_argument("--cues", type=Path, metavar="YAML",
+                    help="timed text cues (see plotvid.cues), e.g. common/cues-ribbon.yaml: "
+                         "one clip per language, named <clip>-<LANG>.mp4")
+    ap.add_argument("--cue-lang", action="append", default=[], metavar="LANG",
+                    help="language to render with --cues (repeatable; default: all in the file)")
     ap.add_argument("--plan", type=Path, metavar="JSON",
                     help="replay a saved <name>.plan.json: same segments, no detection or planning")
     args = ap.parse_args(argv)
     if args.plan is not None and not args.plan.is_file():
         ap.error(f"no such plan: {args.plan}")
+    cue_set = None
+    if args.cues is not None:
+        if args.intro:
+            ap.error("--cues and --intro cannot be combined")
+        try:
+            cue_set = cues.load(args.cues)
+        except (cues.CueError, OSError, yaml.YAMLError) as exc:
+            ap.error(str(exc))
+        for lang in args.cue_lang:
+            if lang not in cue_set.langs:
+                ap.error(f"--cue-lang {lang!r}: the cue file has {cue_set.langs}")
+    elif args.cue_lang:
+        ap.error("--cue-lang needs --cues")
     intros = {}
     for item in args.intro:
         lang, _, svg = item.partition("=")
@@ -446,8 +493,9 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     try:
         out = process(args.folder, args.config, args.slide_s, overrides, intros, args.plan,
-                      args.max_slides, args.jobs)
-    except (RuntimeError, config.ConfigError, OSError, ValueError) as exc:
+                      args.max_slides, args.jobs, cue_set, args.cue_lang)
+    except (RuntimeError, config.ConfigError, cues.CueError, OSError, ValueError,
+            subprocess.CalledProcessError) as exc:
         print(f"plotvid.folder: {exc}", file=sys.stderr)
         return 1
     print(f"-> {out}")

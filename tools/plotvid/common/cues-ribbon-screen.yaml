@@ -1,0 +1,18 @@
+# Text cues for the screen recording of the shop's custom-design flow (about 8 s):
+# python -m plotvid.cues common/cues-ribbon-screen.yaml IN.mp4 OUT.mp4 --lang hu
+# One hook and one step label; no CTA (the shop is on screen, the outro carries the URL).
+# 2 s, not the default 3 s: the recording is 8 s, and the Add to cart button is only on screen from about 4 s to 6.5 s.
+min_gap_s: 2.0
+cues:
+  - id: hook
+    style: screen_hook
+    anchor: start
+    offset_s: 0.3
+    dur_s: 2.0
+    text: {en: "Design your own ribbon", hu: "Tervezd meg a saját szalagod"}
+  - id: add-to-cart
+    style: screen_label
+    anchor: end
+    offset_s: -3.8
+    dur_s: 2.0
+    text: {en: "Happy with it? Add to cart", hu: "Tetszik? Kosárba!"}
