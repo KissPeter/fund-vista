@@ -1,0 +1,29 @@
+# Text cues for a plot clip of any subject (plotvid-folder --cues ... --only N --cue-texts JSON).
+# Labels sit at 35 % and 70 % of the footage, so clips with 3 to 5 short segments fit; the words come per clip from --cue-texts, the text below is a
+# neutral fallback. Anchors: start, footage:N (0-based), footage@F (share F of the footage), slides_last, outro, end.
+min_gap_s: 3.0
+cues:
+  - id: hook
+    style: hook
+    anchor: start
+    offset_s: 0.3
+    dur_s: 2.0
+    text: {en: "Drawn by a pen plotter", hu: "Tollal rajzolva"}
+  - id: label-1
+    style: label
+    anchor: footage@0.35
+    offset_s: 0.0
+    dur_s: 2.0
+    text: {en: "Line by line", hu: "Vonalról vonalra"}
+  - id: label-2
+    style: label
+    anchor: footage@0.7
+    offset_s: 0.0
+    dur_s: 2.5
+    text: {en: "The pattern takes shape", hu: "Kirajzolódik a minta"}
+  - id: cta
+    style: cta
+    anchor: slides_last
+    offset_s: 0.0
+    dur_s: 2.4
+    text: {en: "Order yours: pen-pixel.store", hu: "Rendeld meg: pen-pixel.hu"}

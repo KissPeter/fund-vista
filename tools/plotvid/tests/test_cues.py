@@ -134,3 +134,40 @@ def test_bad_numbers_and_oversized_text_are_cue_errors(tmp_path):
     f.write_text("cues:\n  - {style: [a], anchor: start, dur_s: 2, text: {en: x}}\n")
     with pytest.raises(cues.CueError):
         cues.load(f)
+
+
+def test_plot_template_loads_and_fits_a_typical_clip():
+    cs = cues.load(COMMON / "cues-plot.yaml")
+    assert [c.id for c in cs.cues] == ["hook", "label-1", "label-2", "cta"]
+    anchors = cues.timeline([2.0, 8.0, 8.0, 8.0, 6.0, 2.5], 0.5, True, 3, True, 3.0)
+    for lang in ("en", "hu"):
+        cues.validate(cues.place(cs, anchors, lang), anchors["end"], anchors["outro"], cs.min_gap_s)
+
+
+def test_with_texts_replaces_every_text_and_checks_ids_and_fit():
+    cs = cues.load(COMMON / "cues-plot.yaml")
+    ok = {c.id: {"en": f"E {c.id}", "hu": f"H {c.id}"} for c in cs.cues}
+    new = cues.with_texts(cs, ok)
+    assert new.cues[0].text == {"en": "E hook", "hu": "H hook"} and new.cues[0].anchor == "start"
+    with pytest.raises(cues.CueError, match="exactly the cue ids"):
+        cues.with_texts(cs, {"hook": ok["hook"]})
+    with pytest.raises(cues.CueError, match="too long"):
+        cues.with_texts(cs, {**ok, "hook": {"en": "x" * 90, "hu": "y"}})
+    with pytest.raises(cues.CueError, match="mapping"):
+        cues.with_texts(cs, {**ok, "cta": "plain"})
+
+
+def test_footage_share_anchor_fits_short_clips():
+    cs = cues.load(COMMON / "cues-plot.yaml")
+    # a jet clip: intro 2 s, four 6.5 s segments, three photos of 3 s, outro 2.5 s
+    durs = [2.0, 6.5, 6.5, 6.5, 6.5, 9.0, 2.5]
+    anchors = cues.timeline(durs, 0.5, True, 4, True, 3.0)
+    assert anchors["footage_end"] == pytest.approx(anchors["footage:3"] + 6.5 - 0.5)
+    for lang in ("en", "hu"):
+        placed = cues.place(cs, anchors, lang)
+        cues.validate(placed, anchors["end"], anchors["outro"], cs.min_gap_s)
+    for bad in ("footage@0", "footage@1", "footage@x"):
+        assert not cues._valid_anchor(bad)
+    assert cues._valid_anchor("footage@0.5")
+    with pytest.raises(cues.CueError, match="no footage"):
+        cues.place(cs, {"start": 0.0, "end": 8.0}, "en")

@@ -25,6 +25,11 @@ file) adds timed text cues instead (see ``plotvid.cues``): hook, step labels and
 call to action with no text in between, one clip per language. The logo then runs
 over the whole clip except the outro, as without overlays. It excludes ``--intro``.
 
+``--only 7,9`` (with ``--plan``) renders just those clips of the plan, keeping their
+numbers, and replaces only their earlier files. ``--cue-texts JSON`` (with ``--cues``
+and ``--only``) gives each of those clips its own words: ``{"7": {"<cue id>":
+{"hu": "...", "en": "..."}}}``; the timing stays the cue file's.
+
 Order in the MP4: intro, footage, slideshow, outro. Output goes to the same path
 with the ``raw`` folder replaced by ``processed`` (``.../raw/lhbp`` ->
 ``.../processed/lhbp/lhbp_NN.mp4``); earlier clips of that name are replaced.
@@ -303,11 +308,16 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
             overrides: dict[str, float], intros: dict[str, Path] | None = None,
             plan_path: Path | None = None, max_slides: int = MAX_SLIDES,
             n_jobs: int | None = None, cue_set: cues.CueSet | None = None,
-            cue_langs: list[str] | None = None) -> Path:
+            cue_langs: list[str] | None = None, only: set[int] | None = None,
+            cue_texts: dict[str, dict] | None = None) -> Path:
     folder = folder.resolve()
     name = folder.name
     if cue_set is not None and intros:
         raise RuntimeError("--cues and --intro cannot be combined")
+    if only is not None and plan_path is None:
+        raise RuntimeError("--only needs --plan")
+    if cue_texts is not None and (cue_set is None or only is None):
+        raise RuntimeError("--cue-texts needs --cues and --only")
     cue_langs = cue_langs or (cue_set.langs if cue_set is not None else [])
     if cue_set is not None and not cue_langs:
         raise RuntimeError("the cue file has no language shared by all its cues")
@@ -376,7 +386,14 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
 
     # Every clip is the intro, then footage, then the slideshow, then the outro.
     jobs = []
+    if only is not None and not only <= set(range(1, len(clips) + 1)):
+        raise RuntimeError(f"--only {sorted(only)}: the plan has clips 1 to {len(clips)}")
+    if cue_texts is not None and set(cue_texts) != {str(n) for n in only}:
+        raise RuntimeError(f"--cue-texts needs exactly the clips {sorted(only)}, "
+                           f"got {sorted(cue_texts)}")
     for i, footage in enumerate(clips):
+        if only is not None and i + 1 not in only:
+            continue
         slide_part = slide_parts[tuple(p.name for _, _, p in picks[i])]
         parts = [part for part in (intro_part, *footage, slide_part) if part is not None]
         parts.append(outro_part)
@@ -386,20 +403,28 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
             wm_png, wm_size, render.expected_duration(parts, cfg.render) - outro_part.duration_s)
         cue_job = None
         if cue_set is not None:
+            clip_cues = (cues.with_texts(cue_set, cue_texts[str(i + 1)], f"clip {i + 1}")
+                         if cue_texts is not None else cue_set)
             xf = cfg.render.crossfade_s if cfg.render.transition == "crossfade" else 0.0
             anchors = cues.timeline([p.duration_s for p in parts], xf, intro_part is not None,
                                     len(footage), slide_part is not None, slide_s)
             for lang in cue_langs:  # fail before any render when a cue breaks the rules
-                cues.validate(cues.place(cue_set, anchors, lang), anchors["end"],
-                              anchors["outro"], cue_set.min_gap_s)
-            cue_job = (cue_set, anchors, cue_langs)
+                cues.validate(cues.place(clip_cues, anchors, lang), anchors["end"],
+                              anchors["outro"], clip_cues.min_gap_s)
+            cue_job = (clip_cues, anchors, cue_langs)
         jobs.append((parts, size, fps, cfg.render, out, wm, intros or {}, logo,
                      outro_part.duration_s, cue_job))
     # Only now, after every cue check has passed, are earlier clips of this name replaced
-    for pattern in (f"{name}_[0-9][0-9].mp4", f"{name}_[0-9][0-9]-*.mp4", f"{name}-*.mp4"):
-        for old in out_root.glob(pattern):
-            old.unlink()
-    (out_root / f"{name}.mp4").unlink(missing_ok=True)
+    if only is None:
+        for pattern in (f"{name}_[0-9][0-9].mp4", f"{name}_[0-9][0-9]-*.mp4", f"{name}-*.mp4"):
+            for old in out_root.glob(pattern):
+                old.unlink()
+        (out_root / f"{name}.mp4").unlink(missing_ok=True)
+    else:  # a partial run replaces the files of its own clips only
+        for number in only:
+            for old in (*out_root.glob(f"{name}_{number:02d}.mp4"),
+                        *out_root.glob(f"{name}_{number:02d}-*.mp4")):
+                old.unlink()
     # Clips are independent ffmpeg runs, and one run uses few cores (the filter graph
     # is mostly serial), so render several at once.
     workers = max(1, min(len(jobs), n_jobs or MAX_JOBS, os.cpu_count() or 1))
@@ -454,11 +479,33 @@ def main(argv: list[str] | None = None) -> int:
                          "one clip per language, named <clip>-<LANG>.mp4")
     ap.add_argument("--cue-lang", action="append", default=[], metavar="LANG",
                     help="language to render with --cues (repeatable; default: all in the file)")
+    ap.add_argument("--only", metavar="N,N", help="with --plan: render only these clip numbers "
+                    "(1-based), replacing only their files")
+    ap.add_argument("--cue-texts", type=Path, metavar="JSON",
+                    help="with --cues and --only: per-clip cue texts {clip: {cue id: {lang: text}}}")
     ap.add_argument("--plan", type=Path, metavar="JSON",
                     help="replay a saved <name>.plan.json: same segments, no detection or planning")
     args = ap.parse_args(argv)
     if args.plan is not None and not args.plan.is_file():
         ap.error(f"no such plan: {args.plan}")
+    only = None
+    if args.only is not None:
+        try:
+            only = {int(x) for x in args.only.split(",")}
+        except ValueError:
+            ap.error(f"--only needs clip numbers like 7,9, got {args.only!r}")
+        if args.plan is None:
+            ap.error("--only needs --plan")
+    cue_texts = None
+    if args.cue_texts is not None:
+        if args.cues is None or only is None:
+            ap.error("--cue-texts needs --cues and --only")
+        try:
+            cue_texts = json.loads(args.cue_texts.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            ap.error(f"--cue-texts: {exc}")
+        if not isinstance(cue_texts, dict):
+            ap.error("--cue-texts must be a JSON object")
     cue_set = None
     if args.cues is not None:
         if args.intro:
@@ -493,7 +540,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     try:
         out = process(args.folder, args.config, args.slide_s, overrides, intros, args.plan,
-                      args.max_slides, args.jobs, cue_set, args.cue_lang)
+                      args.max_slides, args.jobs, cue_set, args.cue_lang, only, cue_texts)
     except (RuntimeError, config.ConfigError, cues.CueError, OSError, ValueError,
             subprocess.CalledProcessError) as exc:
         print(f"plotvid.folder: {exc}", file=sys.stderr)

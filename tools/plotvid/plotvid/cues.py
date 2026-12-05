@@ -1,7 +1,8 @@
 """Timed text cues on a finished 9:16 clip: hook, step labels, call to action.
 
 A cue file (YAML) lists a few cues. Each one is anchored to a point of the clip
-(``start``, ``footage:N``, ``slides_last``, ``outro``, ``end``), shown for a
+(``start``, ``footage:N``, ``footage@F`` for a share F of the footage,
+``slides_last``, ``outro``, ``end``), shown for a
 fixed time with a short fade, and has its text per language. Between cues there is
 no text: ``validate`` fails a clip that shows text for more than half of its length,
 puts cues closer than ``min_gap_s``, starts one before ``MIN_START_S`` or lets one
@@ -89,7 +90,41 @@ def _valid_anchor(anchor: str) -> bool:
     if anchor in ANCHOR_FIXED:
         return True
     head, _, tail = anchor.partition(":")
-    return head == "footage" and tail.isdigit()
+    if head == "footage" and tail.isdigit():
+        return True
+    head, _, tail = anchor.partition("@")  # footage@0.35: that share of the footage
+    try:
+        return head == "footage" and 0.0 < float(tail) < 1.0
+    except ValueError:
+        return False
+
+
+def _check_fit(cue: Cue, where: str) -> None:
+    """A text that cannot fit the pill in two lines is an error."""
+    px = STYLES[cue.style].font_px
+    for lang, text in cue.text.items():
+        lines = wrap(text, px)
+        if len(lines) > 2 or any(_text_width(t, px) + 90 > MAX_PILL_W for t in lines):
+            raise CueError(f"{where}: cue {cue.id} ({lang}): text is too long for the pill")
+
+
+def with_texts(cueset: CueSet, texts: dict[str, dict[str, str]], where: str = "cue texts") -> CueSet:
+    """``cueset`` with the text of every cue replaced from ``texts`` (cue id -> language
+    -> text). Every cue needs an entry and an entry needs a cue; used to give one clip
+    its own words while the timing stays the template's."""
+    ids = {c.id for c in cueset.cues}
+    if set(texts) != ids:
+        raise CueError(f"{where}: needs exactly the cue ids {sorted(ids)}, got {sorted(texts)}")
+    out = []
+    for cue in cueset.cues:
+        entry = texts[cue.id]
+        if not isinstance(entry, dict) or not entry:
+            raise CueError(f"{where}: cue {cue.id} needs a language to text mapping")
+        new = Cue(cue.id, cue.style, cue.anchor, cue.offset_s, cue.dur_s,
+                  {str(k): str(v) for k, v in entry.items()})
+        _check_fit(new, where)
+        out.append(new)
+    return CueSet(tuple(out), cueset.min_gap_s)
 
 
 def load(path: Path) -> CueSet:
@@ -115,11 +150,7 @@ def load(path: Path) -> CueSet:
             raise CueError(f"{path}: cue {cue.id}: dur_s must exceed {2 * FADE_S} s")
         if not cue.text:
             raise CueError(f"{path}: cue {cue.id}: no text")
-        for lang, text in cue.text.items():  # a text that cannot fit the pill is a file error
-            lines = wrap(text, STYLES[cue.style].font_px)
-            if len(lines) > 2 or any(_text_width(t, STYLES[cue.style].font_px) + 90 > MAX_PILL_W
-                                     for t in lines):
-                raise CueError(f"{path}: cue {cue.id} ({lang}): text is too long for the pill")
+        _check_fit(cue, str(path))
         cues.append(cue)
     try:
         gap = float(data.get("min_gap_s", DEFAULT_MIN_GAP_S))
@@ -147,6 +178,8 @@ def timeline(durations: list[float], crossfade_s: float, intro: bool, n_footage:
     out = {"start": 0.0, "end": total, "outro": starts[-1]}
     for i in range(n_footage):
         out[f"footage:{i}"] = starts[first + i]
+    if n_footage:
+        out["footage_end"] = starts[first + n_footage]
     if has_slides:
         k = first + n_footage
         out["slides_last"] = starts[k] + durations[k] - slide_s
@@ -158,9 +191,16 @@ def place(cueset: CueSet, anchors: dict[str, float], lang: str) -> list[Placed]:
     for cue in cueset.cues:
         if lang not in cue.text:
             raise CueError(f"cue {cue.id} has no text for language {lang!r}")
-        if cue.anchor not in anchors:
+        if cue.anchor.startswith("footage@"):
+            if "footage:0" not in anchors or "footage_end" not in anchors:
+                raise CueError(f"cue {cue.id}: this clip has no footage for {cue.anchor!r}")
+            begin = anchors["footage:0"]
+            base = begin + float(cue.anchor.partition("@")[2]) * (anchors["footage_end"] - begin)
+        elif cue.anchor in anchors:
+            base = anchors[cue.anchor]
+        else:
             raise CueError(f"cue {cue.id}: this clip has no anchor {cue.anchor!r}")
-        start = anchors[cue.anchor] + cue.offset_s
+        start = base + cue.offset_s
         placed.append(Placed(cue, start, start + cue.dur_s))
     return sorted(placed, key=lambda p: p.start_s)
 
