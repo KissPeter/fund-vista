@@ -222,3 +222,49 @@ def test_out_of_window_date_keeps_the_real_422_edge(mock_app):
     r = httpx.post(f"{mock_app}/v1/weather/render", json=_body(date="1900-01-01"), timeout=30)
     assert r.status_code == 422
     assert r.json()["error"]["code"] == "out_of_range"
+
+
+# -- explicit bbox over HTTP: drawn area, distinct cache entries, refusals -----
+
+BBOX = {"south": 45.0, "west": 10.0, "north": 55.0, "east": 30.0}
+
+
+def test_bbox_render_draws_its_own_area_and_is_not_the_europe_entry(mock_app):
+    europe = httpx.post(f"{mock_app}/v1/weather/render", json=_body(), timeout=30)
+    boxed = httpx.post(f"{mock_app}/v1/weather/render", json=_body(bbox=BBOX), timeout=30)
+    assert europe.status_code == 200, europe.text
+    assert boxed.status_code == 200, boxed.text
+    doc = boxed.json()
+    assert doc["region"].startswith("bbox:") and doc["region"] != "europe"
+    assert doc["svg_url"] != europe.json()["svg_url"]
+    assert doc["cache_hit"] is False and doc["attribution"]
+    assert "bbox_snapped" not in doc["warnings"]
+    svg = httpx.get(f"{mock_app}{urlsplit(doc['svg_url']).path}", timeout=30)
+    assert svg.status_code == 200 and 'data-layer="sourceline"' not in svg.text
+
+
+def test_bbox_render_on_grid_is_cached_and_snapped_box_is_reported(mock_app):
+    body = _body(bbox={"south": 45.1, "west": 10.0, "north": 55.0, "east": 30.0})
+    first = httpx.post(f"{mock_app}/v1/weather/render", json=body, timeout=30).json()
+    second = httpx.post(f"{mock_app}/v1/weather/render", json=body, timeout=30).json()
+    assert "bbox_snapped" in first["warnings"]
+    assert second["cache_hit"] is True and second["svg_url"] == first["svg_url"]
+
+
+@pytest.mark.parametrize("bbox", [
+    {"south": 55.0, "west": 10.0, "north": 45.0, "east": 30.0},  # inverted
+    {"south": 45.0, "west": 10.0, "north": 45.0, "east": 30.0},  # empty
+    {"south": 0.0, "west": 0.0, "north": 150.0, "east": 30.0},  # latitude out of range
+    {"south": -60.0, "west": 0.0, "north": 60.0, "east": 30.0},  # 120 deg tall, over the cap
+    {"south": 45.0, "west": 10.0, "north": 45.5, "east": 30.0},  # sub-degree drawn extent
+])
+def test_bad_bbox_is_a_422_invalid_params(mock_app, bbox):
+    r = httpx.post(f"{mock_app}/v1/weather/render", json=_body(bbox=bbox), timeout=30)
+    assert r.status_code == 422, r.text
+    assert r.json()["error"]["code"] == "invalid_params"
+
+
+def test_region_with_bbox_is_a_422_invalid_params(mock_app):
+    r = httpx.post(f"{mock_app}/v1/weather/render", json=_body(region="europe", bbox=BBOX), timeout=30)
+    assert r.status_code == 422, r.text
+    assert r.json()["error"]["code"] == "invalid_params"

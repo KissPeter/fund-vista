@@ -70,6 +70,7 @@ async def _render(body: RenderRequest) -> tuple[service.RenderSpec, dict] | JSON
     spec = service.RenderSpec.build(
         date=body.date, time=body.time, region=body.region, orientation=body.orientation,
         layers=body.layers, cities=body.cities,
+        bbox=body.bbox.as_tuple() if body.bbox is not None else None,
     )
     try:
         return spec, await service.render(spec)
@@ -87,7 +88,7 @@ async def render(body: RenderRequest, request: Request) -> RenderResponse | JSON
     spec, info = got
     base = resolve_public_base(request)
     return RenderResponse(
-        date=body.date, time=body.time, region=body.region, orientation=body.orientation,
+        date=body.date, time=body.time, region=spec.region, orientation=body.orientation,
         layers=list(spec.layers), cities=list(spec.cities),
         svg_url=f"{base}/v1/weather/results/{info['token']}",
         stats=info["stats"], warnings=info["warnings"],

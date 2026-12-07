@@ -43,7 +43,7 @@ def test_render_default_layers_returns_url_stats_and_attribution(client):
     assert re.search(r"/v1/weather/results/[0-9a-f]{40}$", doc["svg_url"])
     assert "CC BY 4.0" in doc["attribution"]
     assert "modified" in doc["attribution"]
-    assert doc["stats"]["layers"]["sourceline"]["mm"] > 0
+    assert "sourceline" not in doc["stats"]["layers"]
     assert doc["stats"]["total"]["paths"] > 0
     assert doc["stats"]["total"]["minutes"] > 0
 
@@ -56,9 +56,8 @@ def test_results_endpoint_serves_the_same_artwork(client):
     assert svg.headers["content-type"].startswith("image/svg+xml")
     assert "<text" not in svg.text and "<image" not in svg.text
     assert 'data-layer="streamlines"' in svg.text
-    # The credit is plotted lettering inside the draft itself, so the import, the
-    # preview convert and the ink-split order file all carry it.
-    assert 'data-layer="sourceline"' in svg.text
+    # The credit is returned as attribution, not plotted on the artwork.
+    assert 'data-layer="sourceline"' not in svg.text
 
 
 def test_second_identical_render_is_a_cache_hit(client):

@@ -9,8 +9,11 @@ import pytest
 
 from backend.weather import config as C
 from backend.weather.extrema import find_extrema
+from backend.weather.fields import field_cache_key
 from backend.weather.lettering import Box, choose_slot, lettering
-from backend.weather.render import compose_artwork, credit_strokes, fit_frame
+from backend.weather.render import compose_artwork, fit_frame
+from backend.weather.schemas import BBox, RenderRequest
+from backend.weather.service import RenderSpec
 from backend.weather.streamlines import streamlines
 
 from backend.tests.weather_render_fixtures import fixture_fields, fixture_geo
@@ -123,38 +126,17 @@ def test_attribution_names_creator_modification_licence_and_year():
     assert str(dt.datetime.now(dt.timezone.utc).year) in C.attribution()
 
 
-def _credit_art(inputs, orientation="landscape", layers=C.DEFAULT_LAYERS):
-    fields, grid, geo = inputs
-    return compose_artwork(region=C.EUROPE, orientation=orientation, layers=tuple(layers),
-                           cities=("Budapest",), geo=geo, grid=grid, fields=fields,
-                           credit=C.attribution(2031))
-
-
-def test_no_credit_group_unless_asked(inputs):
-    assert "sourceline" not in _groups(_compose(inputs, C.DEFAULT_LAYERS).svg)
-
-
 @pytest.mark.parametrize("orientation", ["landscape", "portrait"])
-def test_credit_is_plotted_lettering_in_the_bottom_inset(inputs, orientation):
-    art = _credit_art(inputs, orientation)
-    assert _groups(art.svg) == {"coast", "borders", "streamlines", "cities", "sourceline"}
+def test_artwork_carries_no_credit_line(inputs, orientation):
+    fields, grid, geo = inputs
+    art = compose_artwork(region=C.EUROPE, orientation=orientation, layers=C.LAYER_IDS,
+                          cities=tuple(C.CITIES), geo=geo, grid=grid, fields=fields)
+    assert "sourceline" not in _groups(art.svg)
+    assert "sourceline" not in art.stats["layers"]
     assert "<text" not in art.svg
-    assert art.stats["layers"]["sourceline"]["mm"] > 0
-    summed = sum(v["mm"] for v in art.stats["layers"].values())
-    assert abs(summed - art.stats["total"]["mm"]) < 0.5
-    strokes = credit_strokes(C.attribution(2031), orientation)
-    w, h = C.SHEET_MM[orientation]
-    xs = [x for s in strokes for x, _ in s]
-    ys = [y for s in strokes for _, y in s]
-    inset = C.ARTWORK_INSET_MM
-    # One line, inside the sheet inset, clear of the map frame's bottom edge.
-    assert min(xs) >= inset - 1e-6 and max(xs) <= w - inset + 1e-6
-    assert min(ys) >= h - inset and max(ys) <= h
-    assert min(ys) >= fit_frame(C.EUROPE, orientation).box.y1
-    assert max(ys) - min(ys) <= C.CREDIT_HEIGHT_MM * 1.6
 
 
-def test_credit_rides_the_pen_ink():
+def test_legacy_sourceline_group_still_rides_the_pen_ink():
     from backend.fulfillment.ink_split import weather_group_ink
 
     assert weather_group_ink("sourceline", "black", {"sourceline": "red", "streamlines": "red"}) == "black"
@@ -181,13 +163,57 @@ def test_closed_ring_keeps_its_shape():
     assert len(out) < len(ring)
 
 
-def test_credit_survives_the_svg_parser_so_convert_and_split_keep_it(inputs):
-    # svg_vector drops any element whose id contains "credit" (the download-only
-    # visible credit), so the plotted line needs another id. Guard that it is parsed.
-    from backend.penplot import imaging
+def test_bbox_accepts_an_ordered_box_inside_the_span_limits():
+    BBox(south=45.0, west=10.0, north=55.0, east=30.0)
+    BBox(south=-90.0, west=-180.0, north=-89.0, east=-179.0)  # snaps to a 1 deg south-polar box
 
-    with_credit = _credit_art(inputs).svg
-    without = _compose(inputs, C.DEFAULT_LAYERS).svg
-    n_with = len(imaging.parse_svg_vectors(with_credit.encode())[0])
-    n_without = len(imaging.parse_svg_vectors(without.encode())[0])
-    assert n_with > n_without
+
+@pytest.mark.parametrize("box", [
+    {"south": 55.0, "west": 10.0, "north": 45.0, "east": 30.0},  # inverted lat
+    {"south": 45.0, "west": 30.0, "north": 55.0, "east": 10.0},  # inverted lon
+    {"south": 45.0, "west": 10.0, "north": 45.0, "east": 30.0},  # empty lat
+    {"south": 45.0, "west": 10.0, "north": 45.5, "east": 30.0},  # sub-degree drawn extent
+    {"south": -90.0, "west": 0.0, "north": 11.0, "east": 30.0},  # 101 deg tall
+    {"south": 0.0, "west": 0.0, "north": 10.0, "east": 120.0},  # over 100 deg wide
+    {"south": -91.0, "west": 0.0, "north": 10.0, "east": 10.0},  # latitude out of range
+    {"south": 0.0, "west": -181.0, "north": 10.0, "east": 10.0},  # longitude out of range
+    {"south": 0.0, "west": 0.0, "north": 10.0, "east": 10.0, "extra": 1},  # extra="forbid"
+])
+def test_bad_bbox_is_refused(box):
+    with pytest.raises(ValueError):
+        BBox(**box)
+
+
+def test_region_and_bbox_are_exclusive():
+    box = BBox(south=45.0, west=10.0, north=55.0, east=30.0)
+    with pytest.raises(ValueError, match="either region or bbox"):
+        RenderRequest(date="2005-05-20", region="europe", bbox=box)
+    assert RenderRequest(date="2005-05-20", bbox=box).region == "europe"
+
+
+def test_bbox_region_snaps_outward_and_never_takes_a_preset_name():
+    area = C.bbox_region(45.1, 10.1, 54.9, 29.9)
+    assert (area.lat0, area.lon0, area.lat1, area.lon1) == (45.0, 10.0, 55.0, 30.0)
+    assert area.name.startswith("bbox:") and area.name not in C.REGIONS
+
+
+def test_distinct_areas_never_share_a_render_token_or_a_field_key():
+    import datetime as dt
+
+    when = dt.datetime(2005, 5, 20, 12)
+    europe = RenderSpec.build(date="2005-05-20", time=12, region="europe",
+                              orientation="landscape", layers=["coast"], cities=[])
+    small = RenderSpec.build(date="2005-05-20", time=12, region="europe",
+                             orientation="landscape", layers=["coast"], cities=[],
+                             bbox=(45.0, 10.0, 55.0, 30.0))
+    other = RenderSpec.build(date="2005-05-20", time=12, region="europe",
+                             orientation="landscape", layers=["coast"], cities=[],
+                             bbox=(45.0, 10.0, 55.0, 31.0))
+    tokens = {europe.token(), small.token(), other.token()}
+    assert len(tokens) == 3
+    assert small.token() == RenderSpec.build(
+        date="2005-05-20", time=12, region="europe", orientation="landscape",
+        layers=["coast"], cities=[], bbox=(45.0, 10.0, 55.0, 30.0)).token()
+    assert small.area().name != europe.area().name
+    assert field_cache_key(when, small.area(), "mslp_hpa") != field_cache_key(
+        when, europe.area(), "mslp_hpa")
