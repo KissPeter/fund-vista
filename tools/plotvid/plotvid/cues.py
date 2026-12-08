@@ -28,7 +28,7 @@ import yaml
 CANVAS_W, CANVAS_H = 1080, 1920
 FADE_S = 0.25
 MIN_START_S = 0.3
-MAX_SHOWN_SHARE = 0.5
+MAX_SHOWN_SHARE = 1.0
 DEFAULT_MIN_GAP_S = 3.0
 
 PILL = "#000000"
@@ -115,11 +115,10 @@ def load(path: Path) -> CueSet:
             raise CueError(f"{path}: cue {cue.id}: dur_s must exceed {2 * FADE_S} s")
         if not cue.text:
             raise CueError(f"{path}: cue {cue.id}: no text")
-        for lang, text in cue.text.items():  # a text that cannot fit the pill is a file error
+        for lang, text in cue.text.items():  # wrap to at most 4 lines; the pill/font scales to fit
             lines = wrap(text, STYLES[cue.style].font_px)
-            if len(lines) > 2 or any(_text_width(t, STYLES[cue.style].font_px) + 90 > MAX_PILL_W
-                                     for t in lines):
-                raise CueError(f"{path}: cue {cue.id} ({lang}): text is too long for the pill")
+            if len(lines) > 4:
+                raise CueError(f"{path}: cue {cue.id} ({lang}): text is too long for the pill (more than 4 lines)")
         cues.append(cue)
     try:
         gap = float(data.get("min_gap_s", DEFAULT_MIN_GAP_S))
@@ -207,16 +206,31 @@ def _text_width(text: str, px: int) -> float:
     return 0.6 * px * len(text)
 
 
-def wrap(text: str, px: int) -> list[str]:
-    """``text`` as one line, or as two balanced lines when one line would be wider
-    than the pill allows."""
+def wrap(text: str, px: int, max_chars: int = 30, max_lines: int = 4) -> list[str]:
+    """Wrap ``text`` into 1..max_lines lines, breaking at whitespace after ~max_chars."""
     if _text_width(text, px) + 90 <= MAX_PILL_W:
         return [text]
     words = text.split()
-    splits = [(" ".join(words[:i]), " ".join(words[i:])) for i in range(1, len(words))]
-    if not splits:
+    if not words:
         return [text]
-    return list(min(splits, key=lambda ab: max(_text_width(ab[0], px), _text_width(ab[1], px))))
+    lines: list[str] = []
+    cur: list[str] = []
+    cur_len = 0
+    for w in words:
+        add = len(w) + (1 if cur else 0)
+        if cur and cur_len >= max_chars and len(lines) < max_lines - 1:
+            lines.append(" ".join(cur))
+            cur = [w]
+            cur_len = len(w)
+        else:
+            cur.append(w)
+            cur_len += add
+    if cur:
+        lines.append(" ".join(cur))
+    # If still over max_lines (shouldn't happen), pack remainder into last line.
+    if len(lines) > max_lines:
+        lines = lines[: max_lines - 1] + [" ".join(lines[max_lines - 1 :])]
+    return lines
 
 
 def pill_height(style_name: str, lines: int) -> float:
@@ -230,21 +244,26 @@ def cue_svg(style_name: str, text: str, y: int | None = None) -> str:
     st = STYLES[style_name]
     cy = st.y if y is None else y
     lines = wrap(text, st.font_px)
-    height = pill_height(style_name, len(lines))
-    width = min(max(_text_width(t, st.font_px) for t in lines) + 90, MAX_PILL_W)
+    max_line_w = max(_text_width(t, st.font_px) for t in lines)
+    scale = 1.0
+    if max_line_w + 90 > MAX_PILL_W:
+        scale = (MAX_PILL_W - 90) / max(1.0, max_line_w)
+    font_px = st.font_px * scale
+    step = font_px * LINE_SPACING
+    height = st.height * scale + (len(lines) - 1) * step
+    width = min(max_line_w * scale + 90, MAX_PILL_W)
     x = CANVAS_W / 2 - width / 2
     rule = ""
     if st.rule:
         seg = (width - 120) / len(PEN_COLOURS)
-        ry = cy + height / 2 - 24
+        ry = cy + height / 2 - 24 * scale
         rule = "".join(f'<rect x="{x + 60 + i * seg:.1f}" y="{ry:.1f}" width="{seg - 6:.1f}" '
-                       f'height="8" rx="4" fill="{c}"/>' for i, c in enumerate(PEN_COLOURS))
-    step = st.font_px * LINE_SPACING
-    first = cy - (len(lines) - 1) * step / 2 + st.font_px * 0.35 - (12 if st.rule else 0)
+                       f'height="{max(4, 8 * scale):.1f}" rx="4" fill="{c}"/>' for i, c in enumerate(PEN_COLOURS))
+    first = cy - (len(lines) - 1) * step / 2 + font_px * 0.35 - (12 * scale if st.rule else 0)
     body = "".join(
         f'<text x="{CANVAS_W / 2}" y="{first + k * step:.1f}" text-anchor="middle" '
         f'font-family="Inter Tight, Helvetica Neue, Arial, sans-serif" font-weight="700" '
-        f'font-size="{st.font_px}" fill="{st.text}">{escape(line)}</text>'
+        f'font-size="{font_px:.1f}" fill="{st.text}">{escape(line)}</text>'
         for k, line in enumerate(lines))
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {CANVAS_W} {CANVAS_H}" '
             f'width="{CANVAS_W}" height="{CANVAS_H}">'

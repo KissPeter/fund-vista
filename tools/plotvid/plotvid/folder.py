@@ -168,13 +168,16 @@ def _outro(cfg: config.Config, size: tuple[int, int], work: Path) -> Path:
 def _still(path: Path, size: tuple[int, int], out: Path) -> Path:
     """Full-size photo, turned to portrait when the output frame is portrait, then
     scaled to fit the frame with all of it visible. The space left over is a blurred
-    copy of the photo. Orientation comes from the pixels only: the camera's tag is
-    not reliable. ffmpeg re-decodes a still on every frame of its 3 s hold, so a
-    4000+ px photo is shrunk once here."""
+    copy of the photo. EXIF orientation is applied first; untagged landscape images
+    fall back to a 90-degree CCW rotation for portrait frames. ffmpeg re-decodes a
+    still on every frame of its 3 s hold, so a 4000+ px photo is shrunk once here."""
     with Image.open(path) as img:
+        img = ImageOps.exif_transpose(img)
         img = img.convert("RGB")
         if size[1] > size[0] and img.width > img.height:
-            img = img.rotate(90, expand=True)  # PIL turns counter-clockwise, as the videos are
+            # Raw-folder photos for this workflow are portrait shots stored as landscape
+            # pixels without reliable orientation metadata; rotate CW to upright.
+            img = img.rotate(-90, expand=True)
         backdrop = ImageOps.fit(img, size, method=Image.Resampling.BILINEAR)
         backdrop = backdrop.filter(ImageFilter.GaussianBlur(radius=max(size) // 40))
         fit = ImageOps.contain(img, size, method=Image.Resampling.LANCZOS)
