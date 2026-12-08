@@ -381,20 +381,27 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
         clips = [clips[i] for i in keep]
         plan = [plan[i] for i in keep]
         picks = [picks[i] for i in keep]
-    bodies = None
+    chunks = None
     if chunks_dir is not None:
-        # Each clip's footage is rendered once (segments joined with the same
-        # crossfades, no watermark, no slides/outro) and cached here; the
-        # treatment variants then assemble the final videos from these chunks.
+        # Every detected segment is rendered once (cropped, scaled, no watermark,
+        # no joins) and cached here; the treatment variants then assemble the
+        # final videos from these chunks with the same crossfades as a direct
+        # render, so the raw sources are decoded only during chunk creation.
         chunks_dir.mkdir(parents=True, exist_ok=True)
-        bodies = []
+        chunks = []
         for i, footage in enumerate(clips):
             number = plan[i].get("clip", i + 1) if i < len(plan) else i + 1
-            tag = hashlib.md5(json.dumps(plan[i]["segments"], sort_keys=True).encode()).hexdigest()[:8]
-            body = chunks_dir / f"body_{number:02d}-{tag}.mp4"
-            if not body.is_file():
-                render.render(footage, size, fps, replace(cfg.render, crf=min(cfg.render.crf, 16)), body)
-            bodies.append(render.asset_part(body, None))
+            part_list = []
+            for j, seg_part in enumerate(footage):
+                key = json.dumps([seg_part.path.name, round(seg_part.start_s, 3),
+                                  round(seg_part.end_s, 3)], sort_keys=True)
+                tag = hashlib.md5(key.encode()).hexdigest()[:8]
+                chunk = chunks_dir / f"chunk_{number:02d}{chr(97 + j)}-{tag}.mp4"
+                if not chunk.is_file():
+                    render.render([seg_part], size, fps,
+                                  replace(cfg.render, crf=min(cfg.render.crf, 16)), chunk)
+                part_list.append(replace(render.asset_part(chunk, None), fade_audio=True))
+            chunks.append(part_list)
     slide_parts = {}  # identical picks share one slideshow render
     for pick in picks:
         key = tuple(p.name for _, _, p in pick)
@@ -406,7 +413,7 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
     jobs = []
     for i, footage in enumerate(clips):
         slide_part = slide_parts[tuple(p.name for _, _, p in picks[i])]
-        shown = [bodies[i]] if bodies is not None else footage
+        shown = chunks[i] if chunks is not None else footage
         parts = [part for part in (intro_part, *shown, slide_part) if part is not None]
         parts.append(outro_part)
         number = plan[i].get("clip", i + 1) if i < len(plan) else i + 1
@@ -418,7 +425,7 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
         if cue_set is not None:
             xf = cfg.render.crossfade_s if cfg.render.transition == "crossfade" else 0.0
             anchors = cues.timeline([p.duration_s for p in parts], xf, intro_part is not None,
-                                    len(footage), slide_part is not None, slide_s)
+                                    len(shown), slide_part is not None, slide_s)
             for lang in cue_langs:  # fail before any render when a cue breaks the rules
                 cues.validate(cues.place(cue_set, anchors, lang), anchors["end"],
                               anchors["outro"], cue_set.min_gap_s)
