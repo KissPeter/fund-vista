@@ -394,7 +394,7 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
             part_list = []
             for j, seg_part in enumerate(footage):
                 key = json.dumps([seg_part.path.name, round(seg_part.start_s, 3),
-                                  round(seg_part.end_s, 3)], sort_keys=True)
+                                  round(seg_part.start_s + seg_part.duration_s, 3)], sort_keys=True)
                 tag = hashlib.md5(key.encode()).hexdigest()[:8]
                 chunk = chunks_dir / f"chunk_{number:02d}{chr(97 + j)}-{tag}.mp4"
                 if not chunk.is_file():
