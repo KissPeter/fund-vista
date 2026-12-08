@@ -98,6 +98,16 @@ def test_over_outro_cue_validates_while_plain_cue_fails():
         cues.validate([cues.Placed(_cue("late", "start", 0, 2), 50.0, 52.0)], 60.0, 51.0)
 
 
+def test_newline_in_cue_text_forces_line_breaks():
+    cs = cues.CueSet((cues.Cue("card", "endcard", "outro", 0.2, 4.0,
+                               {"en": "Order yours\npen-pixel.store · by 16 Dec"}),))
+    lines = cues.wrap(cs.cues[0].text["en"], cues.STYLES["endcard"].font_px)
+    assert lines == ["Order yours", "pen-pixel.store · by 16 Dec"]
+    svg = cues.cue_svg("endcard", cs.cues[0].text["en"])
+    assert svg.count("<text") == 2
+    assert cues.wrap("a\nb\nc\nd\ne", 64) == ["a", "b", "c", "d e"]  # 4-line cap still holds
+
+
 def test_bad_cue_file(tmp_path):
     bad = tmp_path / "bad.yaml"
     bad.write_text("cues:\n  - {style: nope, anchor: start, dur_s: 2, text: {en: x}}\n")

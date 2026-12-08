@@ -216,26 +216,30 @@ def _text_width(text: str, px: int) -> float:
 
 
 def wrap(text: str, px: int, max_chars: int = 30, max_lines: int = 4) -> list[str]:
-    """Wrap ``text`` into 1..max_lines lines, breaking at whitespace after ~max_chars."""
-    if _text_width(text, px) + 90 <= MAX_PILL_W:
-        return [text]
-    words = text.split()
-    if not words:
-        return [text]
+    """Wrap ``text`` into 1..max_lines lines, breaking at whitespace after ~max_chars.
+    A ``\\n`` in the text forces a line break; every part is wrapped on its own."""
     lines: list[str] = []
-    cur: list[str] = []
-    cur_len = 0
-    for w in words:
-        add = len(w) + (1 if cur else 0)
-        if cur and cur_len >= max_chars and len(lines) < max_lines - 1:
+    for part in text.split("\n"):
+        if _text_width(part, px) + 90 <= MAX_PILL_W:
+            lines.append(part)
+            continue
+        words = part.split()
+        if not words:
+            lines.append(part)
+            continue
+        cur: list[str] = []
+        cur_len = 0
+        for w in words:
+            add = len(w) + (1 if cur else 0)
+            if cur and cur_len >= max_chars and len(lines) < max_lines - 1:
+                lines.append(" ".join(cur))
+                cur = [w]
+                cur_len = len(w)
+            else:
+                cur.append(w)
+                cur_len += add
+        if cur:
             lines.append(" ".join(cur))
-            cur = [w]
-            cur_len = len(w)
-        else:
-            cur.append(w)
-            cur_len += add
-    if cur:
-        lines.append(" ".join(cur))
     # If still over max_lines (shouldn't happen), pack remainder into last line.
     if len(lines) > max_lines:
         lines = lines[: max_lines - 1] + [" ".join(lines[max_lines - 1 :])]

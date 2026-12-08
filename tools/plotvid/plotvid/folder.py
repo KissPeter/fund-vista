@@ -382,8 +382,12 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
     if cfg.render.watermark is not None:
         wm_size = render.watermark_image(cfg.render.watermark,
                                          round(size[0] * cfg.render.watermark_width_frac), wm_png)
+    # The intro hold is the FULLY-VISIBLE time: the join crossfade eats the
+    # crossfade_s tail of the last slide, so the slideshow renders it longer.
+    xf = cfg.render.crossfade_s if cfg.render.transition == "crossfade" else 0.0
+    intro_slide_s = intro_s + xf
     # The length window counts the intro, slideshow and outro too, since every clip has them.
-    ending_s = (len(intro_shots) * intro_s + outro_part.duration_s
+    ending_s = (len(intro_shots) * intro_slide_s + outro_part.duration_s
                 + min(len(shots), max_slides) * slide_s)
     if plan_path is not None:  # replay a saved plan: same segments, no detection
         saved = json.loads(plan_path.read_text())
@@ -393,7 +397,7 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
     else:
         clips, plan = [[]], []
     unnumbered = len(plan) <= 1  # a one-clip plan keeps the plain <name>.mp4 output
-    intro_part = _slideshow(intro_shots, size, fps, cfg, intro_s, work, "intro")
+    intro_part = _slideshow(intro_shots, size, fps, cfg, intro_slide_s, work, "intro")
 
     # Each clip closes with at most max_slides photos; with more photos every clip
     # gets its own random pick. A replayed plan reuses the pick it saved.
@@ -468,8 +472,11 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
         if chunks_dir is not None:
             # The joined chunk+slides+outro+watermark video is identical for every
             # variant of a clip: cache it so a re-run only re-encodes the overlay.
+            # The durations are part of the identity: a changed intro hold, closing
+            # slide length or outro length changes the joined video.
             key = json.dumps([plan[i]["segments"], plan[i].get("images"),
-                              intro_part is not None], sort_keys=True)
+                              intro_part is not None, round(intro_slide_s, 3), slide_s,
+                              round(outro_part.duration_s, 3)], sort_keys=True)
             tag = hashlib.md5(key.encode()).hexdigest()[:8]
             flavor = "intro" if intro_part is not None else "plain"
             base = chunks_dir / f"base_{number:02d}-{flavor}-{tag}.mp4"

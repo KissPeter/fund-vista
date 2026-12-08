@@ -80,5 +80,5 @@ render:
 
 outro:
   path: assets/outro-cta.svg     # SVG (converted to PNG at the output size) or an image or video
-  seconds: 4.0          # for a video, null = its full length
+  seconds: 4.5          # for a video, null = its full length; 0.2 + 4.0 endcard fits inside
   text: drawn by a pen plotter
