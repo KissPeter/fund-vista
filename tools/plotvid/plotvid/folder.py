@@ -306,7 +306,8 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
             overrides: dict[str, float], intros: dict[str, Path] | None = None,
             plan_path: Path | None = None, max_slides: int = MAX_SLIDES,
             n_jobs: int | None = None, cue_set: cues.CueSet | None = None,
-            cue_langs: list[str] | None = None) -> Path:
+            cue_langs: list[str] | None = None, only: set[int] | None = None,
+            plan_only: bool = False) -> Path:
     folder = folder.resolve()
     name = folder.name
     if cue_set is not None and intros:
@@ -370,6 +371,14 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
     for i, pick in enumerate(picks):
         if i < len(plan):
             plan[i]["images"] = [p.name for _, _, p in pick]
+    if only is not None:  # render a subset; the saved plan stays complete
+        numbers = [c.get("clip", i + 1) for i, c in enumerate(plan)]
+        keep = [i for i, n in enumerate(numbers) if n in only]
+        if not keep:
+            raise RuntimeError(f"--only {sorted(only)} matches no clip (plan has {numbers})")
+        clips = [clips[i] for i in keep]
+        plan = [plan[i] for i in keep]
+        picks = [picks[i] for i in keep]
     slide_parts = {}  # identical picks share one slideshow render
     for pick in picks:
         key = tuple(p.name for _, _, p in pick)
@@ -383,7 +392,8 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
         slide_part = slide_parts[tuple(p.name for _, _, p in picks[i])]
         parts = [part for part in (intro_part, *footage, slide_part) if part is not None]
         parts.append(outro_part)
-        out = out_root / (f"{name}.mp4" if len(clips) == 1 else f"{name}_{i + 1:02d}.mp4")
+        number = plan[i].get("clip", i + 1) if i < len(plan) else i + 1
+        out = out_root / (f"{name}.mp4" if len(clips) == 1 else f"{name}_{number:02d}.mp4")
         # The logo runs over the whole clip except the outro, which carries its own.
         wm = None if wm_size is None else render.Watermark(
             wm_png, wm_size, render.expected_duration(parts, cfg.render) - outro_part.duration_s)
@@ -398,6 +408,16 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
             cue_job = (cue_set, anchors, cue_langs)
         jobs.append((parts, size, fps, cfg.render, out, wm, intros or {}, logo,
                      outro_part.duration_s, cue_job))
+    if plan_path is None:  # a replay must not overwrite the plan it replays
+        plan_file = out_root / f"{name}.plan.json"
+        plan_file.write_text(json.dumps({
+            "folder": str(folder), "seed": cfg.videos.seed, "parts": cfg.videos.parts,
+            "images": [p.name for _, _, p in shots], "max_slides": max_slides,
+            "intro_images": [p.name for _, _, p in intro_shots],
+            "slide_s": slide_s, "clips": plan}, indent=2))
+        print(f"plan -> {plan_file}")
+    if plan_only:
+        return out_root
     # Only now, after every cue check has passed, are earlier clips of this name replaced
     for pattern in (f"{name}_[0-9][0-9].mp4", f"{name}_[0-9][0-9]-*.mp4", f"{name}-*.mp4"):
         for old in out_root.glob(pattern):
@@ -417,12 +437,6 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
             outs.append({"output": str(final), "duration_s": duration})
             print(f"{final.name}: {duration} s")
 
-    plan_file = out_root / f"{name}.plan.json"
-    plan_file.write_text(json.dumps({
-        "folder": str(folder), "seed": cfg.videos.seed, "parts": cfg.videos.parts,
-        "images": [p.name for _, _, p in shots], "max_slides": max_slides, "intro_images": [p.name for _, _, p in intro_shots],
-        "slide_s": slide_s, "clips": plan}, indent=2))
-    print(f"plan -> {plan_file}")
     summary = {
         "folder": str(folder),
         "videos": [str(i.path) for i in infos],
@@ -459,7 +473,22 @@ def main(argv: list[str] | None = None) -> int:
                     help="language to render with --cues (repeatable; default: all in the file)")
     ap.add_argument("--plan", type=Path, metavar="JSON",
                     help="replay a saved <name>.plan.json: same segments, no detection or planning")
+    ap.add_argument("--only", metavar="N,N,...",
+                    help="render only these clip numbers (1-based, as in the plan); "
+                         "the plan itself stays complete")
+    ap.add_argument("--plan-only", action="store_true",
+                    help="detect, plan and write <name>.plan.json without rendering")
     args = ap.parse_args(argv)
+    only = None
+    if args.only:
+        try:
+            only = {int(x) for x in args.only.split(",")}
+        except ValueError:
+            ap.error(f"--only needs comma-separated numbers, got {args.only!r}")
+        if args.plan is None:
+            ap.error("--only needs --plan (it filters a saved plan)")
+    if args.plan_only and args.plan is not None:
+        ap.error("--plan-only works on a fresh run, not with --plan")
     if args.plan is not None and not args.plan.is_file():
         ap.error(f"no such plan: {args.plan}")
     cue_set = None
@@ -496,7 +525,8 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     try:
         out = process(args.folder, args.config, args.slide_s, overrides, intros, args.plan,
-                      args.max_slides, args.jobs, cue_set, args.cue_lang)
+                      args.max_slides, args.jobs, cue_set, args.cue_lang, only,
+                      args.plan_only)
     except (RuntimeError, config.ConfigError, cues.CueError, OSError, ValueError,
             subprocess.CalledProcessError) as exc:
         print(f"plotvid.folder: {exc}", file=sys.stderr)
