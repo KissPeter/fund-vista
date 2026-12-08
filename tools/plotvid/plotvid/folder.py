@@ -10,7 +10,8 @@
   at most ``--max-slides`` (default 3) of them: with more images, each clip gets its
   own random pick (seeded by ``videos.seed``), kept in capture order.
 - Intro: images in FOLDER/``intro`` (if it exists), shown as a slideshow of
-  ``INTRO_SLIDE_S`` seconds each with the same settings, ordered the same way.
+  ``--intro-s`` seconds each (default: ``INTRO_SLIDE_S``), with the same settings,
+  ordered the same way.
 - Outro: the YAML ``outro`` image or video, relative to the YAML file.
 - Config: the bundled ``folder.yaml`` unless ``--config`` is given.
 
@@ -24,6 +25,10 @@ logo: every clip is then written once per language as ``<clip>-<LANG>.mp4``.
 file) adds timed text cues instead (see ``plotvid.cues``): hook, step labels and a
 call to action with no text in between, one clip per language. The logo then runs
 over the whole clip except the outro, as without overlays. It excludes ``--intro``.
+
+``--cta YAML`` adds a CTA cue overlay (``--intro-s`` sets the intro hold) on top of
+the finished clip, once per language as ``<clip>-<LANG>.mp4``; the endcard cue sits
+over the outro card. It combines with ``--cues`` and ``--intro``.
 
 Order in the MP4: intro, footage, slideshow, outro. Output goes to the same path
 with the ``raw`` folder replaced by ``processed`` (``.../raw/lhbp`` ->
@@ -286,7 +291,7 @@ def _clips_from_plan(plan: dict, infos: list[probe.SourceInfo]) -> list[list[ren
 def _finish_clip(job: tuple) -> tuple[list[Path], float]:
     """Render one clip and, with intros, one overlaid file per language. Runs in a
     worker process; returns the finished files and the clip's length."""
-    parts, size, fps, render_cfg, out, wm, intros, logo, outro_s, cue_job, base = job
+    parts, size, fps, render_cfg, out, wm, intros, logo, outro_s, cue_job, base, cta_job = job
     if base is not None:
         if not base.is_file():
             render.render(parts, size, fps, render_cfg, base, watermark=wm)
@@ -295,28 +300,45 @@ def _finish_clip(job: tuple) -> tuple[list[Path], float]:
         render.render(parts, size, fps, render_cfg, out, watermark=wm)
         src = out
     duration = round(render.expected_duration(parts, render_cfg), 2)
+    finals: list[Path] | None = None
+    final_langs: list[str] = []
     if cue_job is not None:
         cue_set, anchors, langs = cue_job
-        finals = []
+        finals, final_langs = [], langs
         for lang in langs:
             final = out.with_name(f"{out.stem}-{lang}.mp4")
             cues.apply(cue_set, anchors, lang, src, final, outro_start_s=anchors["outro"])
             finals.append(final)
         if src is not out and out.exists():
             out.unlink()
-        return finals, duration
-    if not intros:
+    elif not intros:
         if src is not out:
             shutil.copyfile(src, out)  # the base is the final: a copy, no re-encode
-        return [out], duration
-    finals = []
-    for lang, svg in intros.items():
-        final = out.with_name(f"{out.stem}-{lang}.mp4")
-        overlay.add_intro(svg, logo, outro_s, src, final)
-        finals.append(final)
-    if src is not out and out.exists():
-        out.unlink()
-    return finals, duration
+    else:
+        finals, final_langs = [], list(intros)
+        for lang, svg in intros.items():
+            final = out.with_name(f"{out.stem}-{lang}.mp4")
+            overlay.add_intro(svg, logo, outro_s, src, final)
+            finals.append(final)
+        if src is not out and out.exists():
+            out.unlink()
+    if cta_job is not None:
+        cta_set, anchors, cta_langs = cta_job
+        if finals is None:
+            # Plain run: the clip becomes one file per language and the plain one goes.
+            finals = []
+            for lang in cta_langs:
+                final = out.with_name(f"{out.stem}-{lang}.mp4")
+                cues.apply(cta_set, anchors, lang, out, final, outro_start_s=anchors["outro"])
+                finals.append(final)
+            out.unlink()
+        else:
+            for final, lang in zip(finals, final_langs):
+                stamped = final.with_name(f"{final.stem}-cta.mp4")
+                cues.apply(cta_set, anchors, lang, final, stamped,
+                           outro_start_s=anchors["outro"])
+                os.replace(stamped, final)  # same name, now with the CTA
+    return (finals if finals is not None else [out]), duration
 
 
 def process(folder: Path, cfg_path: Path, slide_s: float,
@@ -324,7 +346,8 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
             plan_path: Path | None = None, max_slides: int = MAX_SLIDES,
             n_jobs: int | None = None, cue_set: cues.CueSet | None = None,
             cue_langs: list[str] | None = None, only: set[int] | None = None,
-            plan_only: bool = False, chunks_dir: Path | None = None) -> Path:
+            plan_only: bool = False, chunks_dir: Path | None = None,
+            cta_set: cues.CueSet | None = None, intro_s: float = INTRO_SLIDE_S) -> Path:
     folder = folder.resolve()
     name = folder.name
     if cue_set is not None and intros:
@@ -360,7 +383,7 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
         wm_size = render.watermark_image(cfg.render.watermark,
                                          round(size[0] * cfg.render.watermark_width_frac), wm_png)
     # The length window counts the intro, slideshow and outro too, since every clip has them.
-    ending_s = (len(intro_shots) * INTRO_SLIDE_S + outro_part.duration_s
+    ending_s = (len(intro_shots) * intro_s + outro_part.duration_s
                 + min(len(shots), max_slides) * slide_s)
     if plan_path is not None:  # replay a saved plan: same segments, no detection
         saved = json.loads(plan_path.read_text())
@@ -370,7 +393,7 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
     else:
         clips, plan = [[]], []
     unnumbered = len(plan) <= 1  # a one-clip plan keeps the plain <name>.mp4 output
-    intro_part = _slideshow(intro_shots, size, fps, cfg, INTRO_SLIDE_S, work, "intro")
+    intro_part = _slideshow(intro_shots, size, fps, cfg, intro_s, work, "intro")
 
     # Each clip closes with at most max_slides photos; with more photos every clip
     # gets its own random pick. A replayed plan reuses the pick it saved.
@@ -451,16 +474,24 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
             flavor = "intro" if intro_part is not None else "plain"
             base = chunks_dir / f"base_{number:02d}-{flavor}-{tag}.mp4"
         cue_job = None
+        # Anchors of this clip, shared by the cue set and the CTA set.
+        xf = cfg.render.crossfade_s if cfg.render.transition == "crossfade" else 0.0
+        anchors = cues.timeline([p.duration_s for p in parts], xf, intro_part is not None,
+                                len(shown), slide_part is not None, slide_s)
         if cue_set is not None:
-            xf = cfg.render.crossfade_s if cfg.render.transition == "crossfade" else 0.0
-            anchors = cues.timeline([p.duration_s for p in parts], xf, intro_part is not None,
-                                    len(shown), slide_part is not None, slide_s)
             for lang in cue_langs:  # fail before any render when a cue breaks the rules
                 cues.validate(cues.place(cue_set, anchors, lang), anchors["end"],
                               anchors["outro"], cue_set.min_gap_s)
             cue_job = (cue_set, anchors, cue_langs)
+        cta_job = None
+        if cta_set is not None:
+            cta_langs = sorted(cta_set.langs)
+            for lang in cta_langs:  # fail before any render when the CTA breaks the rules
+                cues.validate(cues.place(cta_set, anchors, lang), anchors["end"],
+                              anchors["outro"], cta_set.min_gap_s)
+            cta_job = (cta_set, anchors, cta_langs)
         jobs.append((parts, size, fps, cfg.render, out, wm, intros or {}, logo,
-                     outro_part.duration_s, cue_job, base))
+                     outro_part.duration_s, cue_job, base, cta_job))
     if plan_path is None:  # a replay must not overwrite the plan it replays
         plan_file = out_root / f"{name}.plan.json"
         plan_file.write_text(json.dumps({
@@ -524,6 +555,12 @@ def main(argv: list[str] | None = None) -> int:
                          "one clip per language, named <clip>-<LANG>.mp4")
     ap.add_argument("--cue-lang", action="append", default=[], metavar="LANG",
                     help="language to render with --cues (repeatable; default: all in the file)")
+    ap.add_argument("--cta", type=Path, metavar="YAML",
+                    help="CTA cue overlay (see plotvid.cues) applied on top of the finished "
+                         "clip, once per language: <clip>-<LANG>.mp4; coexists with --cues "
+                         "and --intro")
+    ap.add_argument("--intro-s", type=float, default=INTRO_SLIDE_S, metavar="S",
+                    help="seconds per intro image, the hook hold (default %(default)s)")
     ap.add_argument("--plan", type=Path, metavar="JSON",
                     help="replay a saved <name>.plan.json: same segments, no detection or planning")
     ap.add_argument("--only", metavar="N,N,...",
@@ -560,6 +597,12 @@ def main(argv: list[str] | None = None) -> int:
                 ap.error(f"--cue-lang {lang!r}: the cue file has {cue_set.langs}")
     elif args.cue_lang:
         ap.error("--cue-lang needs --cues")
+    cta_set = None
+    if args.cta is not None:
+        try:
+            cta_set = cues.load(args.cta)
+        except (cues.CueError, OSError, yaml.YAMLError) as exc:
+            ap.error(str(exc))
     intros = {}
     for item in args.intro:
         lang, _, svg = item.partition("=")
@@ -583,7 +626,7 @@ def main(argv: list[str] | None = None) -> int:
         chunks_dir = args.chunks.resolve() if args.chunks is not None else None
         out = process(args.folder, args.config, args.slide_s, overrides, intros, args.plan,
                       args.max_slides, args.jobs, cue_set, args.cue_lang, only,
-                      args.plan_only, chunks_dir)
+                      args.plan_only, chunks_dir, cta_set, args.intro_s)
     except (RuntimeError, config.ConfigError, cues.CueError, OSError, ValueError,
             subprocess.CalledProcessError) as exc:
         print(f"plotvid.folder: {exc}", file=sys.stderr)

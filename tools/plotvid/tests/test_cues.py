@@ -76,6 +76,28 @@ def test_missing_language_or_anchor_is_an_error():
         cues.place(cues.CueSet((_cue("a", "start", 1, 2),)), {"start": 0.0}, "de")
 
 
+def test_endcard_style_and_over_outro_flag(tmp_path):
+    """The CTA endcard style exists and over_outro sits over the outro card."""
+    st = cues.STYLES["endcard"]
+    assert st.font_px == 76 and st.height == 160 and st.y == 520 and st.rule
+    f = tmp_path / "cta.yaml"
+    f.write_text("cues:\n  - {style: endcard, anchor: outro, offset_s: 0.2, dur_s: 3.5, "
+                 "over_outro: true, text: {en: x}}\n")
+    cs = cues.load(f)
+    assert cs.cues[0].over_outro is True
+    plain = tmp_path / "plain.yaml"
+    plain.write_text("cues:\n  - {style: label, anchor: start, dur_s: 2, text: {en: x}}\n")
+    assert cues.load(plain).cues[0].over_outro is False
+
+
+def test_over_outro_cue_validates_while_plain_cue_fails():
+    from dataclasses import replace
+    card = replace(_cue("card", "outro", 0.2, 3.5, style="endcard"), over_outro=True)
+    cues.validate([cues.Placed(card, 51.2, 54.7)], 60.0, 51.0)  # over the outro: by design
+    with pytest.raises(cues.CueError, match="inside the outro"):
+        cues.validate([cues.Placed(_cue("late", "start", 0, 2), 50.0, 52.0)], 60.0, 51.0)
+
+
 def test_bad_cue_file(tmp_path):
     bad = tmp_path / "bad.yaml"
     bad.write_text("cues:\n  - {style: nope, anchor: start, dur_s: 2, text: {en: x}}\n")

@@ -53,6 +53,8 @@ STYLES: dict[str, Style] = {
     "hook": Style(88, 170, 420, True, TEXT),
     "label": Style(64, 112, 570, False, TEXT),
     "cta": Style(72, 150, 420, True, TEXT),
+    # The CTA endcard over the outro card: bigger text, a touch lower than the hook.
+    "endcard": Style(76, 160, 520, True, TEXT),
     # Screen recording of the shop: one step below the tab bar.
     "screen_hook": Style(72, 130, 490, True, TEXT),
     "screen_label": Style(62, 110, 490, False, TEXT),
@@ -73,6 +75,7 @@ class Cue:
     offset_s: float
     dur_s: float
     text: dict[str, str]
+    over_outro: bool = False  # designed to sit over the outro card (the CTA endcard)
 
 
 @dataclass(frozen=True)
@@ -102,7 +105,8 @@ def load(path: Path) -> CueSet:
             cue = Cue(id=str(raw.get("id", f"cue{i + 1}")), style=str(raw["style"]),
                       anchor=str(raw["anchor"]), offset_s=float(raw.get("offset_s", 0.0)),
                       dur_s=float(raw["dur_s"]),
-                      text={str(k): str(v) for k, v in raw["text"].items()})
+                      text={str(k): str(v) for k, v in raw["text"].items()},
+                      over_outro=bool(raw.get("over_outro", False)))
         except (KeyError, AttributeError, TypeError, ValueError) as exc:
             raise CueError(f"{path}: cue {i + 1} is malformed: {exc!r}") from exc
         if not (math.isfinite(cue.offset_s) and math.isfinite(cue.dur_s)):
@@ -182,7 +186,7 @@ def validate(placed: list[Placed], total_s: float, outro_start_s: float | None,
             problems.append(f"{p.cue.id} starts at {p.start_s:.2f} s, before {MIN_START_S} s")
         if p.end_s > total_s:
             problems.append(f"{p.cue.id} ends at {p.end_s:.2f} s, after the clip ({total_s:.2f} s)")
-        if outro_start_s is not None and p.end_s > outro_start_s:
+        if outro_start_s is not None and p.end_s > outro_start_s and not p.cue.over_outro:
             problems.append(f"{p.cue.id} ends at {p.end_s:.2f} s, inside the outro "
                             f"(from {outro_start_s:.2f} s)")
     for a, b in zip(placed, placed[1:]):
