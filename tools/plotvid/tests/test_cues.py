@@ -125,7 +125,7 @@ def test_bad_numbers_and_oversized_text_are_cue_errors(tmp_path):
     f.write_text(base % (".nan", "x"))
     with pytest.raises(cues.CueError, match="finite"):
         cues.load(f)
-    f.write_text(base % ("1", "x" * 90))
+    f.write_text(base % ("1", "x" * 150))  # more than 4 wrapped lines
     with pytest.raises(cues.CueError, match="too long"):
         cues.load(f)
     f.write_text("min_gap_s: soon\ncues:\n  - {style: label, anchor: start, dur_s: 2, text: {en: x}}\n")

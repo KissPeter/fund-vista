@@ -119,6 +119,11 @@ def load(path: Path) -> CueSet:
             lines = wrap(text, STYLES[cue.style].font_px)
             if len(lines) > 4:
                 raise CueError(f"{path}: cue {cue.id} ({lang}): text is too long for the pill (more than 4 lines)")
+            widest = max(_text_width(t, STYLES[cue.style].font_px) for t in lines)
+            if widest + 90 > MAX_PILL_W and (MAX_PILL_W - 90) / widest < 0.5:
+                # unbreakable or far too long: scaling would make the font unreadable
+                raise CueError(f"{path}: cue {cue.id} ({lang}): text is too long for the pill "
+                               f"(the font would shrink below half size)")
         cues.append(cue)
     try:
         gap = float(data.get("min_gap_s", DEFAULT_MIN_GAP_S))
