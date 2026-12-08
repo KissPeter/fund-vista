@@ -264,6 +264,12 @@ def _parts_of(infos: list[probe.SourceInfo], segs: list[tuple[int, float, float]
                         has_audio=infos[i].has_audio, fade_audio=True) for i, start, end in segs]
 
 
+def _render_chunk(job: tuple) -> None:
+    """One cached segment chunk: cropped, scaled, no joins, no watermark."""
+    seg_part, size, fps, render_cfg, out = job
+    render.render([seg_part], size, fps, render_cfg, out)
+
+
 def _clips_from_plan(plan: dict, infos: list[probe.SourceInfo]) -> list[list[render.Part]]:
     """The clips of a saved plan, with no detection or planning."""
     index = {info.path.name: i for i, info in enumerate(infos)}
@@ -280,26 +286,36 @@ def _clips_from_plan(plan: dict, infos: list[probe.SourceInfo]) -> list[list[ren
 def _finish_clip(job: tuple) -> tuple[list[Path], float]:
     """Render one clip and, with intros, one overlaid file per language. Runs in a
     worker process; returns the finished files and the clip's length."""
-    parts, size, fps, render_cfg, out, wm, intros, logo, outro_s, cue_job = job
-    render.render(parts, size, fps, render_cfg, out, watermark=wm)
+    parts, size, fps, render_cfg, out, wm, intros, logo, outro_s, cue_job, base = job
+    if base is not None:
+        if not base.is_file():
+            render.render(parts, size, fps, render_cfg, base, watermark=wm)
+        src = base
+    else:
+        render.render(parts, size, fps, render_cfg, out, watermark=wm)
+        src = out
     duration = round(render.expected_duration(parts, render_cfg), 2)
     if cue_job is not None:
         cue_set, anchors, langs = cue_job
         finals = []
         for lang in langs:
             final = out.with_name(f"{out.stem}-{lang}.mp4")
-            cues.apply(cue_set, anchors, lang, out, final, outro_start_s=anchors["outro"])
+            cues.apply(cue_set, anchors, lang, src, final, outro_start_s=anchors["outro"])
             finals.append(final)
-        out.unlink()
+        if src is not out and out.exists():
+            out.unlink()
         return finals, duration
     if not intros:
+        if src is not out:
+            shutil.copyfile(src, out)  # the base is the final: a copy, no re-encode
         return [out], duration
     finals = []
     for lang, svg in intros.items():
         final = out.with_name(f"{out.stem}-{lang}.mp4")
-        overlay.add_intro(svg, logo, outro_s, out, final)
+        overlay.add_intro(svg, logo, outro_s, src, final)
         finals.append(final)
-    out.unlink()
+    if src is not out and out.exists():
+        out.unlink()
     return finals, duration
 
 
@@ -388,20 +404,24 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
         # final videos from these chunks with the same crossfades as a direct
         # render, so the raw sources are decoded only during chunk creation.
         chunks_dir.mkdir(parents=True, exist_ok=True)
-        chunks = []
+        wanted = []
         for i, footage in enumerate(clips):
             number = plan[i].get("clip", i + 1) if i < len(plan) else i + 1
-            part_list = []
             for j, seg_part in enumerate(footage):
                 key = json.dumps([seg_part.path.name, round(seg_part.start_s, 3),
                                   round(seg_part.start_s + seg_part.duration_s, 3)], sort_keys=True)
                 tag = hashlib.md5(key.encode()).hexdigest()[:8]
-                chunk = chunks_dir / f"chunk_{number:02d}{chr(97 + j)}-{tag}.mp4"
-                if not chunk.is_file():
-                    render.render([seg_part], size, fps,
-                                  replace(cfg.render, crf=min(cfg.render.crf, 16)), chunk)
-                part_list.append(replace(render.asset_part(chunk, None), fade_audio=True))
-            chunks.append(part_list)
+                wanted.append((i, seg_part,
+                               chunks_dir / f"chunk_{number:02d}{chr(97 + j)}-{tag}.mp4"))
+        missing = [(sp, size, fps, replace(cfg.render, crf=min(cfg.render.crf, 16)), ch)
+                   for _, sp, ch in wanted if not ch.is_file()]
+        if missing:  # the same few workers serve every stage of the pipeline
+            workers = max(1, min(len(missing), MAX_JOBS, os.cpu_count() or 1))
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                list(pool.map(_render_chunk, missing))
+        chunks = [[] for _ in clips]
+        for i, seg_part, chunk in wanted:
+            chunks[i].append(replace(render.asset_part(chunk, None), fade_audio=True))
     slide_parts = {}  # identical picks share one slideshow render
     for pick in picks:
         key = tuple(p.name for _, _, p in pick)
@@ -421,6 +441,15 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
         # The logo runs over the whole clip except the outro, which carries its own.
         wm = None if wm_size is None else render.Watermark(
             wm_png, wm_size, render.expected_duration(parts, cfg.render) - outro_part.duration_s)
+        base = None
+        if chunks_dir is not None:
+            # The joined chunk+slides+outro+watermark video is identical for every
+            # variant of a clip: cache it so a re-run only re-encodes the overlay.
+            key = json.dumps([plan[i]["segments"], plan[i].get("images"),
+                              intro_part is not None], sort_keys=True)
+            tag = hashlib.md5(key.encode()).hexdigest()[:8]
+            flavor = "intro" if intro_part is not None else "plain"
+            base = chunks_dir / f"base_{number:02d}-{flavor}-{tag}.mp4"
         cue_job = None
         if cue_set is not None:
             xf = cfg.render.crossfade_s if cfg.render.transition == "crossfade" else 0.0
@@ -431,7 +460,7 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
                               anchors["outro"], cue_set.min_gap_s)
             cue_job = (cue_set, anchors, cue_langs)
         jobs.append((parts, size, fps, cfg.render, out, wm, intros or {}, logo,
-                     outro_part.duration_s, cue_job))
+                     outro_part.duration_s, cue_job, base))
     if plan_path is None:  # a replay must not overwrite the plan it replays
         plan_file = out_root / f"{name}.plan.json"
         plan_file.write_text(json.dumps({
