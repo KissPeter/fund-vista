@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import random
@@ -168,13 +169,16 @@ def _outro(cfg: config.Config, size: tuple[int, int], work: Path) -> Path:
 def _still(path: Path, size: tuple[int, int], out: Path) -> Path:
     """Full-size photo, turned to portrait when the output frame is portrait, then
     scaled to fit the frame with all of it visible. The space left over is a blurred
-    copy of the photo. Orientation comes from the pixels only: the camera's tag is
-    not reliable. ffmpeg re-decodes a still on every frame of its 3 s hold, so a
-    4000+ px photo is shrunk once here."""
+    copy of the photo. EXIF orientation is applied first; untagged landscape images
+    fall back to a 90-degree CCW rotation for portrait frames. ffmpeg re-decodes a
+    still on every frame of its 3 s hold, so a 4000+ px photo is shrunk once here."""
     with Image.open(path) as img:
+        img = ImageOps.exif_transpose(img)
         img = img.convert("RGB")
         if size[1] > size[0] and img.width > img.height:
-            img = img.rotate(90, expand=True)  # PIL turns counter-clockwise, as the videos are
+            # Raw-folder photos for this workflow are portrait shots stored as landscape
+            # pixels without reliable orientation metadata; rotate CW to upright.
+            img = img.rotate(-90, expand=True)
         backdrop = ImageOps.fit(img, size, method=Image.Resampling.BILINEAR)
         backdrop = backdrop.filter(ImageFilter.GaussianBlur(radius=max(size) // 40))
         fit = ImageOps.contain(img, size, method=Image.Resampling.LANCZOS)
@@ -260,6 +264,12 @@ def _parts_of(infos: list[probe.SourceInfo], segs: list[tuple[int, float, float]
                         has_audio=infos[i].has_audio, fade_audio=True) for i, start, end in segs]
 
 
+def _render_chunk(job: tuple) -> None:
+    """One cached segment chunk: cropped, scaled, no joins, no watermark."""
+    seg_part, size, fps, render_cfg, out = job
+    render.render([seg_part], size, fps, render_cfg, out)
+
+
 def _clips_from_plan(plan: dict, infos: list[probe.SourceInfo]) -> list[list[render.Part]]:
     """The clips of a saved plan, with no detection or planning."""
     index = {info.path.name: i for i, info in enumerate(infos)}
@@ -276,26 +286,36 @@ def _clips_from_plan(plan: dict, infos: list[probe.SourceInfo]) -> list[list[ren
 def _finish_clip(job: tuple) -> tuple[list[Path], float]:
     """Render one clip and, with intros, one overlaid file per language. Runs in a
     worker process; returns the finished files and the clip's length."""
-    parts, size, fps, render_cfg, out, wm, intros, logo, outro_s, cue_job = job
-    render.render(parts, size, fps, render_cfg, out, watermark=wm)
+    parts, size, fps, render_cfg, out, wm, intros, logo, outro_s, cue_job, base = job
+    if base is not None:
+        if not base.is_file():
+            render.render(parts, size, fps, render_cfg, base, watermark=wm)
+        src = base
+    else:
+        render.render(parts, size, fps, render_cfg, out, watermark=wm)
+        src = out
     duration = round(render.expected_duration(parts, render_cfg), 2)
     if cue_job is not None:
         cue_set, anchors, langs = cue_job
         finals = []
         for lang in langs:
             final = out.with_name(f"{out.stem}-{lang}.mp4")
-            cues.apply(cue_set, anchors, lang, out, final, outro_start_s=anchors["outro"])
+            cues.apply(cue_set, anchors, lang, src, final, outro_start_s=anchors["outro"])
             finals.append(final)
-        out.unlink()
+        if src is not out and out.exists():
+            out.unlink()
         return finals, duration
     if not intros:
+        if src is not out:
+            shutil.copyfile(src, out)  # the base is the final: a copy, no re-encode
         return [out], duration
     finals = []
     for lang, svg in intros.items():
         final = out.with_name(f"{out.stem}-{lang}.mp4")
-        overlay.add_intro(svg, logo, outro_s, out, final)
+        overlay.add_intro(svg, logo, outro_s, src, final)
         finals.append(final)
-    out.unlink()
+    if src is not out and out.exists():
+        out.unlink()
     return finals, duration
 
 
@@ -303,7 +323,8 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
             overrides: dict[str, float], intros: dict[str, Path] | None = None,
             plan_path: Path | None = None, max_slides: int = MAX_SLIDES,
             n_jobs: int | None = None, cue_set: cues.CueSet | None = None,
-            cue_langs: list[str] | None = None) -> Path:
+            cue_langs: list[str] | None = None, only: set[int] | None = None,
+            plan_only: bool = False, chunks_dir: Path | None = None) -> Path:
     folder = folder.resolve()
     name = folder.name
     if cue_set is not None and intros:
@@ -348,6 +369,7 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
         clips, plan = _footage_clips(cfg, infos, ending_s, overrides)
     else:
         clips, plan = [[]], []
+    unnumbered = len(plan) <= 1  # a one-clip plan keeps the plain <name>.mp4 output
     intro_part = _slideshow(intro_shots, size, fps, cfg, INTRO_SLIDE_S, work, "intro")
 
     # Each clip closes with at most max_slides photos; with more photos every clip
@@ -367,6 +389,39 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
     for i, pick in enumerate(picks):
         if i < len(plan):
             plan[i]["images"] = [p.name for _, _, p in pick]
+    if only is not None:  # render a subset; the saved plan stays complete
+        numbers = [c.get("clip", i + 1) for i, c in enumerate(plan)]
+        keep = [i for i, n in enumerate(numbers) if n in only]
+        if not keep:
+            raise RuntimeError(f"--only {sorted(only)} matches no clip (plan has {numbers})")
+        clips = [clips[i] for i in keep]
+        plan = [plan[i] for i in keep]
+        picks = [picks[i] for i in keep]
+    chunks = None
+    if chunks_dir is not None:
+        # Every detected segment is rendered once (cropped, scaled, no watermark,
+        # no joins) and cached here; the treatment variants then assemble the
+        # final videos from these chunks with the same crossfades as a direct
+        # render, so the raw sources are decoded only during chunk creation.
+        chunks_dir.mkdir(parents=True, exist_ok=True)
+        wanted = []
+        for i, footage in enumerate(clips):
+            number = plan[i].get("clip", i + 1) if i < len(plan) else i + 1
+            for j, seg_part in enumerate(footage):
+                key = json.dumps([seg_part.path.name, round(seg_part.start_s, 3),
+                                  round(seg_part.start_s + seg_part.duration_s, 3)], sort_keys=True)
+                tag = hashlib.md5(key.encode()).hexdigest()[:8]
+                wanted.append((i, seg_part,
+                               chunks_dir / f"chunk_{number:02d}{chr(97 + j)}-{tag}.mp4"))
+        missing = [(sp, size, fps, replace(cfg.render, crf=min(cfg.render.crf, 16)), ch)
+                   for _, sp, ch in wanted if not ch.is_file()]
+        if missing:  # the same few workers serve every stage of the pipeline
+            workers = max(1, min(len(missing), MAX_JOBS, os.cpu_count() or 1))
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                list(pool.map(_render_chunk, missing))
+        chunks = [[] for _ in clips]
+        for i, seg_part, chunk in wanted:
+            chunks[i].append(replace(render.asset_part(chunk, None), fade_audio=True))
     slide_parts = {}  # identical picks share one slideshow render
     for pick in picks:
         key = tuple(p.name for _, _, p in pick)
@@ -378,23 +433,44 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
     jobs = []
     for i, footage in enumerate(clips):
         slide_part = slide_parts[tuple(p.name for _, _, p in picks[i])]
-        parts = [part for part in (intro_part, *footage, slide_part) if part is not None]
+        shown = chunks[i] if chunks is not None else footage
+        parts = [part for part in (intro_part, *shown, slide_part) if part is not None]
         parts.append(outro_part)
-        out = out_root / (f"{name}.mp4" if len(clips) == 1 else f"{name}_{i + 1:02d}.mp4")
+        number = plan[i].get("clip", i + 1) if i < len(plan) else i + 1
+        out = out_root / (f"{name}.mp4" if unnumbered else f"{name}_{number:02d}.mp4")
         # The logo runs over the whole clip except the outro, which carries its own.
         wm = None if wm_size is None else render.Watermark(
             wm_png, wm_size, render.expected_duration(parts, cfg.render) - outro_part.duration_s)
+        base = None
+        if chunks_dir is not None:
+            # The joined chunk+slides+outro+watermark video is identical for every
+            # variant of a clip: cache it so a re-run only re-encodes the overlay.
+            key = json.dumps([plan[i]["segments"], plan[i].get("images"),
+                              intro_part is not None], sort_keys=True)
+            tag = hashlib.md5(key.encode()).hexdigest()[:8]
+            flavor = "intro" if intro_part is not None else "plain"
+            base = chunks_dir / f"base_{number:02d}-{flavor}-{tag}.mp4"
         cue_job = None
         if cue_set is not None:
             xf = cfg.render.crossfade_s if cfg.render.transition == "crossfade" else 0.0
             anchors = cues.timeline([p.duration_s for p in parts], xf, intro_part is not None,
-                                    len(footage), slide_part is not None, slide_s)
+                                    len(shown), slide_part is not None, slide_s)
             for lang in cue_langs:  # fail before any render when a cue breaks the rules
                 cues.validate(cues.place(cue_set, anchors, lang), anchors["end"],
                               anchors["outro"], cue_set.min_gap_s)
             cue_job = (cue_set, anchors, cue_langs)
         jobs.append((parts, size, fps, cfg.render, out, wm, intros or {}, logo,
-                     outro_part.duration_s, cue_job))
+                     outro_part.duration_s, cue_job, base))
+    if plan_path is None:  # a replay must not overwrite the plan it replays
+        plan_file = out_root / f"{name}.plan.json"
+        plan_file.write_text(json.dumps({
+            "folder": str(folder), "seed": cfg.videos.seed, "parts": cfg.videos.parts,
+            "images": [p.name for _, _, p in shots], "max_slides": max_slides,
+            "intro_images": [p.name for _, _, p in intro_shots],
+            "slide_s": slide_s, "clips": plan}, indent=2))
+        print(f"plan -> {plan_file}")
+    if plan_only:
+        return out_root
     # Only now, after every cue check has passed, are earlier clips of this name replaced
     for pattern in (f"{name}_[0-9][0-9].mp4", f"{name}_[0-9][0-9]-*.mp4", f"{name}-*.mp4"):
         for old in out_root.glob(pattern):
@@ -414,12 +490,6 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
             outs.append({"output": str(final), "duration_s": duration})
             print(f"{final.name}: {duration} s")
 
-    plan_file = out_root / f"{name}.plan.json"
-    plan_file.write_text(json.dumps({
-        "folder": str(folder), "seed": cfg.videos.seed, "parts": cfg.videos.parts,
-        "images": [p.name for _, _, p in shots], "max_slides": max_slides, "intro_images": [p.name for _, _, p in intro_shots],
-        "slide_s": slide_s, "clips": plan}, indent=2))
-    print(f"plan -> {plan_file}")
     summary = {
         "folder": str(folder),
         "videos": [str(i.path) for i in infos],
@@ -456,7 +526,25 @@ def main(argv: list[str] | None = None) -> int:
                     help="language to render with --cues (repeatable; default: all in the file)")
     ap.add_argument("--plan", type=Path, metavar="JSON",
                     help="replay a saved <name>.plan.json: same segments, no detection or planning")
+    ap.add_argument("--only", metavar="N,N,...",
+                    help="render only these clip numbers (1-based, as in the plan); "
+                         "the plan itself stays complete")
+    ap.add_argument("--plan-only", action="store_true",
+                    help="detect, plan and write <name>.plan.json without rendering")
+    ap.add_argument("--chunks", type=Path, metavar="DIR",
+                    help="cache each clip's joined footage here as body_<NN>.mp4 chunks; the "
+                         "variants then assemble from these chunks instead of the raw sources")
     args = ap.parse_args(argv)
+    only = None
+    if args.only:
+        try:
+            only = {int(x) for x in args.only.split(",")}
+        except ValueError:
+            ap.error(f"--only needs comma-separated numbers, got {args.only!r}")
+        if args.plan is None:
+            ap.error("--only needs --plan (it filters a saved plan)")
+    if args.plan_only and args.plan is not None:
+        ap.error("--plan-only works on a fresh run, not with --plan")
     if args.plan is not None and not args.plan.is_file():
         ap.error(f"no such plan: {args.plan}")
     cue_set = None
@@ -492,8 +580,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"plotvid.folder: {tool} not found on PATH", file=sys.stderr)
             return 2
     try:
+        chunks_dir = args.chunks.resolve() if args.chunks is not None else None
         out = process(args.folder, args.config, args.slide_s, overrides, intros, args.plan,
-                      args.max_slides, args.jobs, cue_set, args.cue_lang)
+                      args.max_slides, args.jobs, cue_set, args.cue_lang, only,
+                      args.plan_only, chunks_dir)
     except (RuntimeError, config.ConfigError, cues.CueError, OSError, ValueError,
             subprocess.CalledProcessError) as exc:
         print(f"plotvid.folder: {exc}", file=sys.stderr)

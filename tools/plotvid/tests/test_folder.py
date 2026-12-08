@@ -17,8 +17,8 @@ def test_landscape_photo_turned_for_portrait_frame(tmp_path):
     out = folder._still(src, (360, 640), tmp_path / "out.jpg")
     with Image.open(out) as img:
         assert img.size == (360, 640)
-        # 90 degrees counter-clockwise: the top-left corner goes to bottom-left
-        assert img.getpixel((5, 634))[1] < 100 and img.getpixel((5, 5))[1] > 200
+        # 90 degrees clockwise: the top-left corner goes to the top-right
+        assert img.getpixel((355, 5))[1] < 100 and img.getpixel((5, 5))[1] > 200
 
 
 def test_portrait_photo_not_turned(tmp_path):
