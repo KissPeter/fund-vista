@@ -44,8 +44,11 @@ strokes:
 segment:
   min_s: 3
   max_s: 8
-  first_min_s: 10       # each clip opens with one take of first_min_s..first_max_s: no early cut
-  first_max_s: 14
+  first_min_s: 5       # each clip opens with one take of first_min_s..first_max_s: no early cut
+  first_max_s: 9       # pilot: 10-14 s openers cannot fit a 20-25 s clip (opener + two 3 s
+                       # parts would need 16+ s of the 18.8 s footage ceiling), so the
+                       # opening take shrinks with the template; matches the hand-made
+                       # pilot plan's ~5 s opening segment
   lead_short: [2, 3]
   pre_roll: 0.15
   post_roll: 0.25
