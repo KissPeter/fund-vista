@@ -9,6 +9,7 @@ deployment tuning.
 from __future__ import annotations
 
 import datetime as dt
+import math
 from dataclasses import dataclass
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -42,6 +43,25 @@ REGIONS = {EUROPE.name: EUROPE}
 
 #: Native grid spacing of the ARCO store (degrees).
 GRID_STEP_DEG = 0.25
+
+#: An explicit area (request ``bbox``) is snapped outward to the store grid, and
+#: the drawn extent must then span between these many degrees per side.
+MIN_BBOX_SPAN_DEG = 1.0
+MAX_BBOX_SPAN_DEG = 100.0
+
+
+def bbox_region(south: float, west: float, north: float, east: float) -> Region:
+    """The drawn area of an explicit bbox: snapped outward to the store grid.
+
+    The name carries the snapped box. It starts with ``bbox:`` so it never equals
+    a preset name, and two requests that snap to the same box share their entries.
+    """
+    lat0 = math.floor(south / GRID_STEP_DEG) * GRID_STEP_DEG
+    lat1 = math.ceil(north / GRID_STEP_DEG) * GRID_STEP_DEG
+    lon0 = math.floor(west / GRID_STEP_DEG) * GRID_STEP_DEG
+    lon1 = math.ceil(east / GRID_STEP_DEG) * GRID_STEP_DEG
+    name = f"bbox:{lat0:.2f}:{lon0:.2f}:{lat1:.2f}:{lon1:.2f}"
+    return Region(name=name, lon0=lon0, lon1=lon1, lat0=lat0, lat1=lat1)
 
 #: Pressure levels (hPa) read from the store.
 LEVEL_Z_T_HPA = 500
@@ -126,19 +146,15 @@ LABEL_HEIGHT_MM = 2.2
 LABEL_FONT = "futural"
 LABEL_PAD_MM = 0.4
 
-#: The credit for the artwork's data: the ONE string, lettered as plotted strokes
-#: in the bottom inset of every weather sheet (render.credit_strokes) and returned
-#: as ``attribution`` by the render, import and ink-split responses. Wording per
+#: The credit for the artwork's data: the ONE string, returned as ``attribution``
+#: by the render, import and ink-split responses. The artwork itself carries no
+#: credit line; the shop names the source in its terms of service. Wording per
 #: docs/weather-sources.md section 1a (shop repo); ``{year}`` is the render year.
 #: Edit the wording HERE only.
 ATTRIBUTION_TEMPLATE = (
     "Contains modified Copernicus Climate Change Service information {year} "
     "(ERA5, ECMWF). CC BY 4.0: creativecommons.org/licenses/by/4.0"
 )
-
-#: Cap height of the credit lettering (mm). The line is scaled down, never wrapped,
-#: when it is wider than the sheet inside the artwork inset.
-CREDIT_HEIGHT_MM = 1.8
 
 
 def attribution(year: int | None = None) -> str:

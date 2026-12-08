@@ -22,11 +22,13 @@ from backend.weather import availability as _avail
 from backend.weather.cache import cache_get, cache_set, weather_cache_key
 from backend.weather.config import (
     attribution,
+    bbox_region,
     CITIES,
     LAYER_FIELDS,
     LAYER_IDS,
     MAX_PLOT_LENGTH_M,
     REGIONS,
+    Region,
 )
 from backend.weather.fields import FieldReader, load_subset
 from backend.weather.geography import Geography, load_geography
@@ -35,7 +37,7 @@ from backend.weather.render import compose_artwork
 log = logging.getLogger(__name__)
 
 #: Bump when the composed SVG changes meaning, so cached renders expire.
-RENDER_VERSION = "r2"
+RENDER_VERSION = "r3"
 
 _TOKEN_RE = re.compile(r"^[0-9a-f]{40}$")
 
@@ -60,18 +62,27 @@ class RenderSpec:
     orientation: str
     layers: tuple[str, ...]
     cities: tuple[str, ...]
+    bbox: tuple[float, float, float, float] | None = None
 
     @classmethod
     def build(cls, *, date: str, time: int, region: str, orientation: str,
-              layers: list[str], cities: list[str]) -> "RenderSpec":
+              layers: list[str], cities: list[str],
+              bbox: tuple[float, float, float, float] | None = None) -> "RenderSpec":
         return cls(
             date=dt.date.fromisoformat(date),
             time=time,
-            region=region,
+            region=bbox_region(*bbox).name if bbox is not None else region,
             orientation=orientation,
             layers=tuple(name for name in LAYER_IDS if name in set(layers)),
             cities=tuple(name for name in CITIES if name in set(cities)),
+            bbox=bbox,
         )
+
+    def area(self) -> Region:
+        """The drawn area: the explicit bbox when given, else the region preset."""
+        if self.bbox is not None:
+            return bbox_region(*self.bbox)
+        return REGIONS[self.region]
 
     def fields(self) -> frozenset[str]:
         needed: set[str] = set()
@@ -79,15 +90,19 @@ class RenderSpec:
             needed |= LAYER_FIELDS[layer]
         return frozenset(needed)
 
-    def token(self, year: int | None = None) -> str:
-        """sha1 of every parameter that changes the artwork (plus the renderer version
-        and the credit year, which is lettered on the sheet)."""
+    def token(self) -> str:
+        """sha1 of every parameter that changes the artwork (plus the renderer version).
+
+        The area is hashed both by region name and by the raw bbox, so two
+        different boxes never share a cache entry. The credit is not part of the
+        artwork (it is returned, not plotted), so its year is not hashed either.
+        """
         payload = {
             "v": RENDER_VERSION,
-            "credit": attribution(year),
             "date": self.date.isoformat(),
             "time": self.time,
             "region": self.region,
+            "bbox": list(self.bbox) if self.bbox is not None else None,
             "orientation": self.orientation,
             "layers": list(self.layers),
             "cities": list(self.cities),
@@ -111,7 +126,7 @@ async def render(spec: RenderSpec, *, reader: FieldReader | None = None,
     if year is None:
         year = dt.datetime.now(dt.timezone.utc).year
     credit = attribution(year)
-    token = spec.token(year)
+    token = spec.token()
     cached = await cache_get(_cache_key(token))
     if cached is not None:
         try:
@@ -129,7 +144,7 @@ async def render(spec: RenderSpec, *, reader: FieldReader | None = None,
             f"nearest is {near['date']} {near['time']:02d}:00 UTC.",
         )
 
-    region = REGIONS[spec.region]
+    region = spec.area()
     when = dt.datetime.combine(spec.date, dt.time(spec.time))
     needed = spec.fields()
     fields: dict = {}
@@ -152,8 +167,10 @@ async def render(spec: RenderSpec, *, reader: FieldReader | None = None,
         compose_artwork,
         region=region, orientation=spec.orientation, layers=spec.layers,
         cities=spec.cities, geo=base.clipped(region), grid=grid, fields=fields,
-        credit=credit,
     )
+    warnings = list(artwork.warnings)
+    if spec.bbox is not None and spec.bbox != (region.lat0, region.lon0, region.lat1, region.lon1):
+        warnings.append("bbox_snapped")
     total = artwork.stats["total"]
     length_m = total["mm"] / 1000.0
     if length_m > MAX_PLOT_LENGTH_M:
@@ -166,7 +183,7 @@ async def render(spec: RenderSpec, *, reader: FieldReader | None = None,
     doc = {
         "svg": artwork.svg,
         "stats": artwork.stats,
-        "warnings": artwork.warnings,
+        "warnings": sorted(set(warnings)),
         "attribution": credit,
     }
     await cache_set(_cache_key(token), json.dumps(doc, separators=(",", ":")))
