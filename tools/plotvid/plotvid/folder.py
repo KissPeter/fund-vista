@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import random
@@ -307,7 +308,7 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
             plan_path: Path | None = None, max_slides: int = MAX_SLIDES,
             n_jobs: int | None = None, cue_set: cues.CueSet | None = None,
             cue_langs: list[str] | None = None, only: set[int] | None = None,
-            plan_only: bool = False) -> Path:
+            plan_only: bool = False, chunks_dir: Path | None = None) -> Path:
     folder = folder.resolve()
     name = folder.name
     if cue_set is not None and intros:
@@ -352,6 +353,7 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
         clips, plan = _footage_clips(cfg, infos, ending_s, overrides)
     else:
         clips, plan = [[]], []
+    unnumbered = len(plan) <= 1  # a one-clip plan keeps the plain <name>.mp4 output
     intro_part = _slideshow(intro_shots, size, fps, cfg, INTRO_SLIDE_S, work, "intro")
 
     # Each clip closes with at most max_slides photos; with more photos every clip
@@ -379,6 +381,20 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
         clips = [clips[i] for i in keep]
         plan = [plan[i] for i in keep]
         picks = [picks[i] for i in keep]
+    bodies = None
+    if chunks_dir is not None:
+        # Each clip's footage is rendered once (segments joined with the same
+        # crossfades, no watermark, no slides/outro) and cached here; the
+        # treatment variants then assemble the final videos from these chunks.
+        chunks_dir.mkdir(parents=True, exist_ok=True)
+        bodies = []
+        for i, footage in enumerate(clips):
+            number = plan[i].get("clip", i + 1) if i < len(plan) else i + 1
+            tag = hashlib.md5(json.dumps(plan[i]["segments"], sort_keys=True).encode()).hexdigest()[:8]
+            body = chunks_dir / f"body_{number:02d}-{tag}.mp4"
+            if not body.is_file():
+                render.render(footage, size, fps, replace(cfg.render, crf=min(cfg.render.crf, 16)), body)
+            bodies.append(render.asset_part(body, None))
     slide_parts = {}  # identical picks share one slideshow render
     for pick in picks:
         key = tuple(p.name for _, _, p in pick)
@@ -390,10 +406,11 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
     jobs = []
     for i, footage in enumerate(clips):
         slide_part = slide_parts[tuple(p.name for _, _, p in picks[i])]
-        parts = [part for part in (intro_part, *footage, slide_part) if part is not None]
+        shown = [bodies[i]] if bodies is not None else footage
+        parts = [part for part in (intro_part, *shown, slide_part) if part is not None]
         parts.append(outro_part)
         number = plan[i].get("clip", i + 1) if i < len(plan) else i + 1
-        out = out_root / (f"{name}.mp4" if len(clips) == 1 else f"{name}_{number:02d}.mp4")
+        out = out_root / (f"{name}.mp4" if unnumbered else f"{name}_{number:02d}.mp4")
         # The logo runs over the whole clip except the outro, which carries its own.
         wm = None if wm_size is None else render.Watermark(
             wm_png, wm_size, render.expected_duration(parts, cfg.render) - outro_part.duration_s)
@@ -478,6 +495,9 @@ def main(argv: list[str] | None = None) -> int:
                          "the plan itself stays complete")
     ap.add_argument("--plan-only", action="store_true",
                     help="detect, plan and write <name>.plan.json without rendering")
+    ap.add_argument("--chunks", type=Path, metavar="DIR",
+                    help="cache each clip's joined footage here as body_<NN>.mp4 chunks; the "
+                         "variants then assemble from these chunks instead of the raw sources")
     args = ap.parse_args(argv)
     only = None
     if args.only:
@@ -524,9 +544,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"plotvid.folder: {tool} not found on PATH", file=sys.stderr)
             return 2
     try:
+        chunks_dir = args.chunks.resolve() if args.chunks is not None else None
         out = process(args.folder, args.config, args.slide_s, overrides, intros, args.plan,
                       args.max_slides, args.jobs, cue_set, args.cue_lang, only,
-                      args.plan_only)
+                      args.plan_only, chunks_dir)
     except (RuntimeError, config.ConfigError, cues.CueError, OSError, ValueError,
             subprocess.CalledProcessError) as exc:
         print(f"plotvid.folder: {exc}", file=sys.stderr)
