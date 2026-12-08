@@ -288,6 +288,20 @@ def _clips_from_plan(plan: dict, infos: list[probe.SourceInfo]) -> list[list[ren
     return clips
 
 
+def _replace_outputs(out_root: Path, name: str, keep_only: list[Path] | None) -> None:
+    """Delete the earlier outputs this run replaces. Without ``--only`` that is
+    every clip of the name; with ``--only`` exactly the outputs being re-rendered,
+    so the clips left out survive."""
+    if keep_only is not None:
+        for old in keep_only:
+            old.unlink(missing_ok=True)
+        return
+    for pattern in (f"{name}_[0-9][0-9].mp4", f"{name}_[0-9][0-9]-*.mp4", f"{name}-*.mp4"):
+        for old in out_root.glob(pattern):
+            old.unlink()
+    (out_root / f"{name}.mp4").unlink(missing_ok=True)
+
+
 def _finish_clip(job: tuple) -> tuple[list[Path], float]:
     """Render one clip and, with intros, one overlaid file per language. Runs in a
     worker process; returns the finished files and the clip's length."""
@@ -458,6 +472,7 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
 
     # Every clip is the intro, then footage, then the slideshow, then the outro.
     jobs = []
+    only_paths: list[Path] = []  # with --only: exactly the outputs being re-rendered
     for i, footage in enumerate(clips):
         slide_part = slide_parts[tuple(p.name for _, _, p in picks[i])]
         shown = chunks[i] if chunks is not None else footage
@@ -465,6 +480,9 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
         parts.append(outro_part)
         number = plan[i].get("clip", i + 1) if i < len(plan) else i + 1
         out = out_root / (f"{name}.mp4" if unnumbered else f"{name}_{number:02d}.mp4")
+        if only is not None:  # the run replaces only these clips and their language files
+            only_paths.append(out)
+            only_paths.extend(out_root.glob(f"{out.stem}-*.mp4"))
         # The logo runs over the whole clip except the outro, which carries its own.
         wm = None if wm_size is None else render.Watermark(
             wm_png, wm_size, render.expected_duration(parts, cfg.render) - outro_part.duration_s)
@@ -510,10 +528,7 @@ def process(folder: Path, cfg_path: Path, slide_s: float,
     if plan_only:
         return out_root
     # Only now, after every cue check has passed, are earlier clips of this name replaced
-    for pattern in (f"{name}_[0-9][0-9].mp4", f"{name}_[0-9][0-9]-*.mp4", f"{name}-*.mp4"):
-        for old in out_root.glob(pattern):
-            old.unlink()
-    (out_root / f"{name}.mp4").unlink(missing_ok=True)
+    _replace_outputs(out_root, name, only_paths if only is not None else None)
     # Clips are independent ffmpeg runs, and one run uses few cores (the filter graph
     # is mostly serial), so render several at once.
     workers = max(1, min(len(jobs), n_jobs or MAX_JOBS, os.cpu_count() or 1))
