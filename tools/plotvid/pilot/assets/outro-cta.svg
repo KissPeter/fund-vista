@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1920" width="1080" height="1920">
+  <title>pen-pixel - simplified CTA outro card (no social handles)</title>
+  <rect width="1080" height="1920" fill="#101418"/>
+  <rect x="140" y="760" width="800" height="400" rx="48" fill="#1d2733"/>
+  <text x="540" y="940" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-weight="700" font-size="64" fill="#ffffff">pen-pixel</text>
+  <text x="540" y="1015" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-weight="400" font-size="40" fill="#ffffff" fill-opacity="0.8">pen-plotted art</text>
+</svg>
