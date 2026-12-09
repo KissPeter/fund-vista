@@ -50,3 +50,26 @@ def test_pick_shots_samples_limit_in_order_and_varies():
     picks = [folder._pick_shots(shots, 3, rng) for _ in range(20)]
     assert all(len(p) == 3 and p == sorted(p) and len(set(p)) == 3 for p in picks)
     assert len({tuple(p) for p in picks}) > 1
+
+
+def test_replace_outputs_with_only_keeps_the_clips_left_out(tmp_path):
+    root = tmp_path
+    name = "demo"
+    c1, c2 = root / "demo_01.mp4", root / "demo_02.mp4"
+    for p in (c1, root / "demo_01-en.mp4", root / "demo_01-hu.mp4", c2,
+              root / "demo_02-en.mp4", root / "demo_02-hu.mp4"):
+        p.touch()
+    folder._replace_outputs(root, name, [c2, *sorted(root.glob("demo_02-*.mp4"))])
+    assert c1.is_file() and (root / "demo_01-en.mp4").is_file()
+    assert (root / "demo_01-hu.mp4").is_file()
+    assert not c2.exists() and not (root / "demo_02-en.mp4").exists()
+    assert not (root / "demo_02-hu.mp4").exists()
+
+
+def test_replace_outputs_without_only_clears_every_clip(tmp_path):
+    root = tmp_path
+    name = "demo"
+    for n in ("demo.mp4", "demo_01.mp4", "demo_01-hu.mp4", "demo_02-en.mp4"):
+        (root / n).touch()
+    folder._replace_outputs(root, name, None)
+    assert not any(root.iterdir())
