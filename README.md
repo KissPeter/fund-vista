@@ -10,6 +10,7 @@ Fund Vista tracks K&H and Erste funds, shows return analysis, and stores investm
 - Tailwind CSS
 - shadcn/ui
 
+
 ## Setup
 
 ```sh
