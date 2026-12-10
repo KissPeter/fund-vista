@@ -36,7 +36,7 @@ RESULT_RESPONSES = {
     },
 }
 
-_RENDER_VERSION = "result-png-v1"
+_RENDER_VERSION = "result-png-v2"
 # Unordered derivative retention is 24 h (docs/nfr-retention.md). Expiry is
 # lazy: a cached PNG older than this is dropped when it is next read. The
 # browser cache must not promise a lifetime longer than the server's bound.
@@ -81,9 +81,13 @@ def _dimensions(svg: str) -> tuple[float, float]:
 
 
 def _pixel_size(width: float, height: float, settings: Settings) -> tuple[int, int]:
-    """Fit inside the server box without upscaling and keep the aspect."""
+    """Fit inside the server box and keep the aspect.
+
+    The size is the box fit, enlarged when the drawing is smaller: user units
+    are mm for a composed sheet (210 x 297), so a 1:1 pixel map gave a 210 x 297
+    px raster that is soft on a retina screen. Vector input loses nothing by it.
+    """
     scale = min(
-        1.0,
         settings.preview_png_box_w_px / width,
         settings.preview_png_box_h_px / height,
     )

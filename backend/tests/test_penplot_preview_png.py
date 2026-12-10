@@ -463,3 +463,13 @@ def test_openapi_advertises_binary_preview_responses():
         assert "image/png" in response["content"], path
         assert "image/svg+xml" in response["content"], path
         assert "SVG is internal-only" in response["description"], path
+
+
+def test_result_png_enlarges_a_mm_sheet_to_the_box_fit() -> None:
+    """A 210 x 297 mm viewBox is rasterized at the box fit, not 210 x 297 px."""
+    cfg = Settings()
+    assert public_result._pixel_size(210, 297, cfg) == raster_out.preview_size(210, 297, BOX_W, BOX_H)
+    assert public_result._pixel_size(210, 297, cfg)[1] == BOX_H
+    # A drawing larger than the box is still fitted down.
+    w, h = public_result._pixel_size(8000, 4000, cfg)
+    assert w <= BOX_W and h <= BOX_H
