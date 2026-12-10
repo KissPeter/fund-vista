@@ -56,6 +56,11 @@ back out before it commits (see `docs/CR-005-mac-only-deployment.md`).
    -p 127.0.0.1:8100:8100 --cpus=5.0 --memory=4g -e WORKERS=2
    -v /Users/kissp/srv/fund-vista-data:/data
    --env-file /opt/fund-vista/.env`), then smoke the live container.
+6b. Internal instance: after the live smoke the deploy also recreates
+   `fundvista-internal` (SVG allowed, loopback 8101, reached by the shop over
+   the VPS tunnel) on the same image, with its own env, and rolls only that
+   container back if its smoke fails. Before this step it was a hand-made
+   container that stayed on an old image after every deploy.
 7. Rollback: if the live smoke fails, the previous image is started again
    with the same flags and smoked (90 s). Public traffic falls back to
    FastAPI Cloud via the VPS nginx while this happens
