@@ -248,6 +248,52 @@ prod_run() {
     -v "$DATA_DIR:/data" -e "CITYMAP_LOCAL_OSM_DB=$OSM_DB" -e "WORKERS=$FV_WORKERS" $3 --label "fundvista.commit=$4" $5 "$2" >/dev/null
 }
 
+# The internal instance (SVG allowed, loopback 8101, reached by the shop over
+# the VPS reverse tunnel) was created by hand once and never followed a
+# deploy, so it sat on an old image (ribbon kind missing, 2 days stale). It
+# now follows the public container. Best effort: a failure here never rolls
+# back the public instance, it rolls the internal one back and says so.
+INTERNAL="fundvista-internal"
+INTERNAL_PORT="8101"
+
+update_internal() {
+  # $1 = new image, $2 = commit sha
+  if ! docker inspect "$INTERNAL" >/dev/null 2>&1; then
+    log "no $INTERNAL container - skipping the internal instance"
+    return 0
+  fi
+  log "== 6. internal instance $INTERNAL -> $2 =="
+  old_img="$(docker inspect "$INTERNAL" --format '{{.Image}}')"
+  old_commit="$(docker inspect "$INTERNAL" --format '{{index .Config.Labels "fundvista.commit"}}' 2>/dev/null || true)"
+  tmp_env="$(mktemp /tmp/fv-internal-env.XXXXXX)"
+  # The container's own env, minus what the image defines (it would pin the
+  # old version) and WORKERS (set explicitly below).
+  docker inspect "$INTERNAL" --format '{{range .Config.Env}}{{println .}}{{end}}' \
+    | grep -vE '^(PATH|GPG_KEY|LANG|PYTHON|PIP_|FUNDVISTA_|WORKERS=|$)' > "$tmp_env"
+  if ! grep -q '^PENPIXEL_HMAC_SECRET=' "$tmp_env"; then
+    log "WARNING: $INTERNAL env has no PENPIXEL_HMAC_SECRET - leaving it untouched"
+    rm -f "$tmp_env"; return 0
+  fi
+  internal_run() {
+    # $1 = image, $2 = commit label
+    docker run -d --name "$INTERNAL" --network "$NET" --restart unless-stopped \
+      -p "127.0.0.1:${INTERNAL_PORT}:${INTERNAL_PORT}" --cpus=2 --memory=2g \
+      -v "$DATA_DIR:/data" --env-file "$tmp_env" -e "WORKERS=2" \
+      --label "fundvista.commit=$2" "$1" >/dev/null
+  }
+  docker stop "$INTERNAL" >/dev/null 2>&1 || true
+  docker rm "$INTERNAL" >/dev/null 2>&1 || true
+  if internal_run "$1" "$2" && ( PORT="$INTERNAL_PORT"; smoke "$INTERNAL" "$1" ); then
+    log "internal instance OK on $2"
+  else
+    log "WARNING: internal instance failed its smoke - rolling it back to $old_commit"
+    docker stop "$INTERNAL" >/dev/null 2>&1 || true
+    docker rm "$INTERNAL" >/dev/null 2>&1 || true
+    internal_run "$old_img" "$old_commit" || log "WARNING: internal rollback did not start - fix $INTERNAL by hand"
+  fi
+  rm -f "$tmp_env"
+}
+
 do_prune() {
   log "== 7. prune old images (keep newest 3 prod) =="
   docker images --format '{{.Repository}}:{{.Tag}} {{.CreatedAt}}' \
@@ -361,5 +407,6 @@ else
   fail "new image $SHORT failed live smoke (rolled back)"
 fi
 
+update_internal "$NEW_IMAGE" "$SHA"
 do_prune
 log "DEPLOY OK: $NEW_IMAGE live"
