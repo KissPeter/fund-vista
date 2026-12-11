@@ -1,5 +1,10 @@
 # Fund Vista
 
+> The Python backend (formerly `backend/` here) moved to `KissPeter/pen-pixel-shop`,
+> directory `backend/`. Its tests, Dockerfile and Mac deploy (`ops/deploy-backend-mac.sh`)
+> live there. Any `backend/...` path or `ops/deploy-mac.sh` mentioned below or in `docs/`
+> refers to that repository. This repo keeps the frontend and the docs.
+
 Fund Vista tracks K&H and Erste funds, shows return analysis, and stores investment notes in the browser.
 
 ## Stack

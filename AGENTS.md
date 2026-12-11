@@ -62,9 +62,7 @@ The key words MUST, MUST NOT, SHOULD and MAY are to be interpreted as described 
 
 | Path | Role |
 |---|---|
-| `backend/` | FastAPI / Python service |
-| `backend/penplot/` | Sheet composer, render stages, STL views, schemas and router |
-| `backend/tests/` | pytest suite (real HTTP for endpoint behavior) |
+| (moved) | The FastAPI backend now lives in `KissPeter/pen-pixel-shop` under `backend/` and deploys from there (`ops/deploy-backend-mac.sh`); this repo is frontend and docs only |
 | `docs/` | Feature records, change requests, bugs, plans and contracts |
 | `.opencode/skills/` | OpenCode skills (RFC2119 normative language) |
 | `.claude/skills/` | Mirrored OpenSpec skills |

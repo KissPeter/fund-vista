@@ -5,7 +5,6 @@ schemathesis_results
 .hypothesis/
 .schemathesis/
 reports/
-backend/reports/
 schemathesis-report/
 schemathesis-report/
 
@@ -16,13 +15,9 @@ node_modules/
 dist/
 
 # The Python venv, without a trailing slash on purpose: the worktree
-# recipe symlinks `backend/.venv` to the developer's real venv, and git
-# treats a symlink as a file - `backend/.venv/` would not match it.
 .venv
 
 # Local generated test results are not committed; tracked fixtures stay tracked.
-/backend/.data/images/*.svg
-/backend/.data/images/*.svg.retained
 test-results/
 
 # plotvid: raw plotter recordings and render output (local only).

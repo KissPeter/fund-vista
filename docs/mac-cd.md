@@ -1,5 +1,10 @@
 # Continuous delivery: fund-vista push → Mac deploy
 
+> Superseded. The backend deploys from `KissPeter/pen-pixel-shop` (`backend/`) with
+> `ops/deploy-backend-mac.sh`; the push webhook on this repo (id `685475003`) was removed.
+> The webhook path `ci.linuxadm.hu/hooks/github-ci` now serves pen-pixel-shop pushes.
+> The text below describes the former fund-vista chain.
+
 Push to `origin/main` deploys itself to the `fundvista` container on the
 Mac (build + two smoke gates) within a few minutes. The Mac is the only
 backend; the VPS nginx keeps a FastAPI Cloud fallback for 502/504.
