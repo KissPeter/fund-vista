@@ -1,4 +1,4 @@
-fastapi>=0.110
+fastapi[standard]>=0.110
 uvicorn[standard]>=0.30
 httpx>=0.27
 redis>=5
