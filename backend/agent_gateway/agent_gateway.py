@@ -154,7 +154,9 @@ def _cursor(page: int, has_more: bool) -> str | None:
 async def health():
     try:
         owner, repo = _repo()
-        await _gh("GET", "", params={})
+        # A valid, cheap GitHub call: `GET /repos/{owner}/{repo}` with a
+        # trailing slash (from path="") answers 404, which read as degraded.
+        await _gh("GET", "issues", params={"per_page": 1, "page": 1})
         return {"status": "ok", "github": "ok", "checked_at": datetime.now(timezone.utc).isoformat()}
     except Exception:
         return {"status": "degraded", "github": "unavailable", "checked_at": datetime.now(timezone.utc).isoformat()}
